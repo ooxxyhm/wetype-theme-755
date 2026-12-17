@@ -1,5 +1,6 @@
 #import "WTTheme.h"
 #import "WTKeyLayout.h"
+#import "WTShuangpinHint.h"
 #import <math.h>
 #import <notify.h>
 #import <objc/runtime.h>
@@ -289,6 +290,118 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     WTSettingsSectionCount,
 };
 
+// 双拼键位提示设置页：角标只在中文 26 键字母键上显示，不接管输入。
+@interface WTShuangpinController : UITableViewController
+@property(nonatomic, strong) NSMutableDictionary *values;
+@property(nonatomic, copy) BOOL (^save)(NSDictionary *);
+@end
+
+@implementation WTShuangpinController
+
+- (instancetype)initWithValues:(NSDictionary *)values save:(BOOL (^)(NSDictionary *))save {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) {
+        _values = [values mutableCopy];
+        _save = [save copy];
+        self.title = @"双拼键位提示";
+    }
+    return self;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? 3 : 1;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return section == 0 ? @"键位提示" : @"说明";
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0) return @"键帽右上角以小字显示该键的双拼声母与韵母，照常双拼输入不受影响。改完后重新唤起键盘生效。";
+    return nil;
+}
+
+- (void)writeKey:(NSString *)key value:(id)value {
+    NSMutableDictionary *next = [self.values mutableCopy];
+    next[key] = value;
+    if (self.save && self.save(next)) self.values = next;
+    [self.tableView reloadData];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+    if (path.section == 0 && path.row == 0) {
+        cell.textLabel.text = @"启用双拼键位提示";
+        UISwitch *toggle = [UISwitch new];
+        toggle.on = [self.values[WTShuangpinEnabled] boolValue];
+        toggle.accessibilityLabel = cell.textLabel.text;
+        [toggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (path.section == 0 && path.row == 1) {
+        cell.textLabel.text = @"双拼方案";
+        NSString *scheme = self.values[WTShuangpinScheme] ?: @"xiaohe";
+        cell.detailTextLabel.text = [scheme isEqual:@"xiaohe"] ? @"小鹤双拼" : scheme;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (path.section == 0 && path.row == 2) {
+        cell.textLabel.text = @"完整显示声母";
+        UISwitch *toggle = [UISwitch new];
+        toggle.on = [self.values[WTShuangpinFullLabel] boolValue];
+        toggle.accessibilityLabel = cell.textLabel.text;
+        [toggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else {
+        cell.textLabel.text = @"角标字号";
+        NSNumber *size = self.values[WTShuangpinHintSize] ?: @9;
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ pt", size];
+    }
+    return cell;
+}
+
+- (void)switchChanged:(UISwitch *)sender {
+    NSIndexPath *path = [self.tableView indexPathForCell:(UITableViewCell *)sender.superview];
+    if (!path) return;
+    NSString *key = path.row == 0 ? WTShuangpinEnabled : WTShuangpinFullLabel;
+    [self writeKey:key value:@(sender.on)];
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [tableView deselectRowAtIndexPath:path animated:YES];
+    if (path.section == 0 && path.row == 1) {
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择双拼方案"
+            message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+        for (NSArray *option in WTShuangpinSchemes()) {
+            [sheet addAction:[UIAlertAction actionWithTitle:option[1] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+                [self writeKey:WTShuangpinScheme value:option[0]];
+            }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        sheet.popoverPresentationController.sourceView = [tableView cellForRowAtIndexPath:path];
+        [self presentViewController:sheet animated:YES completion:nil];
+    } else if (path.section == 0 && path.row == 2) {
+        // 由开关控件处理
+    } else if (path.section == 1) {
+        // 字号：用系统告警的简易步进
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"角标字号"
+            message:@"建议 8–11 pt，字越大越占键帽空间。" preferredStyle:UIAlertControllerStyleAlert];
+        for (NSNumber *size in @[@7, @8, @9, @10, @11, @12]) {
+            [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ pt", size]
+                style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+                    [self writeKey:WTShuangpinHintSize value:size];
+                }]];
+        }
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }
+}
+
+@end
+
 @interface WTSettingsController : UITableViewController <UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, strong) NSMutableDictionary *values;
 @property(nonatomic, copy) NSDictionary *savedValues;
@@ -352,7 +465,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return WTSettingsSectionCount; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@5, @5, @2, @4, @5, @2][section] integerValue];
+    return [@[@5, @6, @2, @4, @5, @2][section] integerValue];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -444,8 +557,14 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         ]];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (path.section == WTSettingsSectionKeys) {
-        cell.textLabel.text = @[@"按键布局", @"回车键", @"空格键内容"][path.row - 2];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (path.row == 5) {
+            cell.textLabel.text = @"双拼键位提示";
+            cell.detailTextLabel.text = [self.values[WTShuangpinEnabled] boolValue] ? @"已开启" : @"关闭";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else {
+            cell.textLabel.text = @[@"按键布局", @"回车键", @"空格键内容"][path.row - 2];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
     } else if (path.section == WTSettingsSectionBars) {
         cell.textLabel.text = path.row == 0 ? @"工具栏与 Logo" : @"候选字与候选栏";
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -686,6 +805,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         if (path.row == 2) detail = [WTKeyLayoutPage new];
         if (path.row == 3) detail = WTContentSettingsController(@"return", self.values, save);
         if (path.row == 4) detail = WTContentSettingsController(@"space", self.values, save);
+        if (path.row == 5) detail = [[WTShuangpinController alloc] initWithValues:self.values save:save];
     } else if (path.section == WTSettingsSectionBars) {
         detail = WTElementSettingsController(path.row == 0 ? @"toolbar" : @"candidate", self.values, save);
     } else if (path.section == WTSettingsSectionAssets) {

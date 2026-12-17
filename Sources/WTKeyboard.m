@@ -1,6 +1,7 @@
 #import <sys/stat.h>
 #import "WTTheme.h"
 #import "WTKeyLayout.h"
+#import "WTShuangpinHint.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -484,6 +485,7 @@ static void WTReturnStyleChanged(UIView *key, SEL selector) {
 static void WTKeyLayout(id key, SEL selector) {
     WTOriginalKeyLayout(key, selector);
     WTStyleKeyLabels(key);
+    WTApplyShuangpinHint(key, WTCurrent);
     if (WTReturnKeyClass && [key isKindOfClass:WTReturnKeyClass]) WTUpdateReturnIcon(key);
     WTLayoutSpace(key);
     id candidate = WTObject(key, NSSelectorFromString(@"backgroundLayer"));
