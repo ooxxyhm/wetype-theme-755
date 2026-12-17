@@ -1,12 +1,42 @@
 #import "WTShuangpinHint.h"
 #import "WTTheme.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 // 注意：WTShuangpinEnabled / WTShuangpinScheme / WTShuangpinFullLabel /
 // WTShuangpinHintSize 四个常量在 WTThemeModel.m 中定义，此处经 WTTheme.h 引用即可。
 
 static char WTSHLabelKey;
 static char WTSHTextKey;
+static char WTSHSubLabelHiddenKey;
+
+// 微信输入法面板类型：5=中文26键拼音，4=英文26键，11=五笔，其余为数字/符号/手写等。
+// 双拼角标只应在中文拼音26键面板出现，英文/五笔/数字/符号面板不显示。
+static const NSInteger WTSHPanelTypeChinesePinyin = 5;
+
+// 读取对象的整数型属性（仅接受无参、返回整型的方法），失败返回 NSNotFound。
+static NSInteger WTSHIntegerProperty(id object, SEL selector) {
+    Method method = object ? class_getInstanceMethod(object_getClass(object), selector) : NULL;
+    char result[8] = {0};
+    if (!method || method_getNumberOfArguments(method) != 2) return NSNotFound;
+    method_getReturnType(method, result, sizeof(result));
+    if (result[0] != 'q' && result[0] != 'Q' && result[0] != 'i' && result[0] != 'I') return NSNotFound;
+    return ((NSInteger (*)(id, SEL))objc_msgSend)(object, selector);
+}
+
+// 从按键的父视图向上找到所属面板，读取其 layout.panelType。
+// 按键本身是面板的子视图，从 superview 起查找以避开按键自身 layout 属性的干扰。
+static NSInteger WTSHPanelType(UIView *key) {
+    SEL layoutSel = NSSelectorFromString(@"layout");
+    SEL typeSel = NSSelectorFromString(@"panelType");
+    for (UIView *view = key.superview; view; view = view.superview) {
+        id layout = WTObject(view, layoutSel);
+        if (!layout) continue;
+        NSInteger kind = WTSHIntegerProperty(layout, typeSel);
+        if (kind != NSNotFound) return kind;
+    }
+    return NSNotFound;
+}
 
 // 小鹤双拼：s=声母, y=韵母。单声母与字母同形者 s 记为字母本身；
 // 三个双声母键 U/I/V 分别对应 sh/ch/zh；零声母键 y 用韵母首字母作声母。
@@ -19,9 +49,9 @@ static NSDictionary<NSString *, NSDictionary *> *WTXiaohe(void) {
             @"Q": @{@"s":@"q",  @"y":@"iu"},
             @"W": @{@"s":@"w",  @"y":@"ei"},
             @"E": @{@"s":@"e",  @"y":@"e"},
-            @"R": @{@"s":@"r",  @"y":@"uan"},
+            @"R": @{@"s":@"r",  @"y":@"uan", @"alt":@"er"},
             @"T": @{@"s":@"t",  @"y":@"ue", @"alt":@"üe"},
-            @"Y": @{@"s":@"y",  @"y":@"un"},
+            @"Y": @{@"s":@"y",  @"y":@"un", @"alt":@"ün"},
             @"U": @{@"s":@"sh", @"y":@"u"},
             @"I": @{@"s":@"ch", @"y":@"i"},
             @"O": @{@"s":@"",   @"y":@"o",  @"alt":@"uo"},
@@ -105,8 +135,15 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
     BOOL enabled = [settings[WTShuangpinEnabled] boolValue];
 
     NSString *name = WTSHKeyName(key);
-    NSString *text = enabled && WTSHIsLetter(name) ? WTShuangpinHintText(settings, name) : nil;
     UIView *mainLabel = WTObject(key, NSSelectorFromString(@"label"));
+    UIView *subLabel = WTObject(key, NSSelectorFromString(@"subLabel"));
+
+    // 只在中文26键拼音面板生效；英文/五笔/数字/符号等面板不显示，
+    // 也避免误判定到非字母面板。panelType 读不到时按保守的“不显示”处理。
+    NSInteger panel = WTSHPanelType(key);
+    BOOL chinesePinyinPanel = (panel == WTSHPanelTypeChinesePinyin);
+    NSString *text = (enabled && chinesePinyinPanel && WTSHIsLetter(name))
+        ? WTShuangpinHintText(settings, name) : nil;
     UILabel *label = objc_getAssociatedObject(key, &WTSHLabelKey);
 
     if (!text.length) {
@@ -115,6 +152,11 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
         // 无角标时把主字母恢复原位
         if ([mainLabel isKindOfClass:UIView.class] && !CGAffineTransformIsIdentity(mainLabel.transform))
             mainLabel.transform = CGAffineTransformIdentity;
+        // 恢复原生上滑数字/符号提示（subLabel）到原状态
+        NSNumber *wasHidden = objc_getAssociatedObject(key, &WTSHSubLabelHiddenKey);
+        if (wasHidden && [subLabel isKindOfClass:UIView.class])
+            subLabel.hidden = wasHidden.boolValue;
+        objc_setAssociatedObject(key, &WTSHSubLabelHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
 
@@ -189,6 +231,14 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
         CGFloat lift = h * 0.17;
         CGAffineTransform want = CGAffineTransformMakeTranslation(0, -lift);
         if (!CGAffineTransformEqualToTransform(mainLabel.transform, want)) mainLabel.transform = want;
+    }
+
+    // 隐藏原生上滑数字/符号提示（subLabel），避免与字母、角标重叠。
+    // 记住原始 hidden 状态，切到英文面板/关闭功能时恢复。
+    if ([subLabel isKindOfClass:UIView.class] && !subLabel.hidden) {
+        if (!objc_getAssociatedObject(key, &WTSHSubLabelHiddenKey))
+            objc_setAssociatedObject(key, &WTSHSubLabelHiddenKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        subLabel.hidden = YES;
     }
 
     if (label.superview != key) [key addSubview:label];

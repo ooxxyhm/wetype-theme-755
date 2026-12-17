@@ -319,7 +319,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"字母下方显示该键的双拼声母与韵母，多个韵母分行显示。照常双拼输入不受影响，改完后重新唤起键盘生效。";
+    if (section == 0) return @"仅在中文 26 键拼音键盘生效：字母下方显示该键的双拼声母与韵母，多个韵母分行显示；英文等其它键盘不显示。启用时会隐藏键帽上的上滑数字/符号提示以免重叠。照常双拼输入不受影响，改完后重新唤起键盘生效。";
     return nil;
 }
 
