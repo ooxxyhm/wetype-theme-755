@@ -10,9 +10,26 @@ static char WTSHLabelKey;
 static char WTSHTextKey;
 static char WTSHSubLabelHiddenKey;
 
-// 微信输入法面板类型：5=中文26键拼音，4=英文26键，11=五笔，其余为数字/符号/手写等。
-// 双拼角标只应在中文拼音26键面板出现，英文/五笔/数字/符号面板不显示。
-static const NSInteger WTSHPanelTypeChinesePinyin = 5;
+// 微信输入法面板类型（见 WTKeyAppearancePreview.m 的面板表）：
+// 1=拼音9键 2=数字9键 3=数字26键 4=英文26键 5=中文26键拼音 6=手写
+// 7=中文符号 8=英文符号 9=更多符号 10=数字键盘 11=五笔 15=笔画。
+// 注意：双拼并非独立面板项——它复用拼音键盘，切换双拼后 key 祖先的 layout.panelType
+// 可能变成其它值或读不到（NSNotFound）。因此采用“排除法”：只屏蔽明确的非字母/非中文
+// 面板，其余（含双拼）一律显示角标。读不到 panelType 时保守放行，确保双拼不被误挡。
+static BOOL WTSHIsNonChinesePanel(NSInteger panel) {
+    if (panel == NSNotFound) return NO;   // 读不到 → 放行（双拼面板层级可能不同）
+    return panel == 1 ||  // 拼音 9 键
+           panel == 2 ||  // 数字 9 键
+           panel == 3 ||  // 数字 26 键
+           panel == 4 ||  // 英文 26 键
+           panel == 6 ||  // 手写
+           panel == 7 ||  // 中文符号
+           panel == 8 ||  // 英文符号
+           panel == 9 ||  // 更多符号
+           panel == 10 || // 数字键盘
+           panel == 11 || // 五笔
+           panel == 15;   // 笔画
+}
 
 // 读取对象的整数型属性（仅接受无参、返回整型的方法），失败返回 NSNotFound。
 static NSInteger WTSHIntegerProperty(id object, SEL selector) {
@@ -138,11 +155,11 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
     UIView *mainLabel = WTObject(key, NSSelectorFromString(@"label"));
     UIView *subLabel = WTObject(key, NSSelectorFromString(@"subLabel"));
 
-    // 只在中文26键拼音面板生效；英文/五笔/数字/符号等面板不显示，
-    // 也避免误判定到非字母面板。panelType 读不到时按保守的“不显示”处理。
+    // 排除法：英文/五笔/数字/符号/手写/笔画面板不显示，其余（中文拼音、双拼等）显示。
+    // 双拼会改变面板内部状态，无法用 panel==5 命中，故只排除已知的非中文键盘。
     NSInteger panel = WTSHPanelType(key);
-    BOOL chinesePinyinPanel = (panel == WTSHPanelTypeChinesePinyin);
-    NSString *text = (enabled && chinesePinyinPanel && WTSHIsLetter(name))
+    BOOL allowedPanel = !WTSHIsNonChinesePanel(panel);
+    NSString *text = (enabled && allowedPanel && WTSHIsLetter(name))
         ? WTShuangpinHintText(settings, name) : nil;
     UILabel *label = objc_getAssociatedObject(key, &WTSHLabelKey);
 
