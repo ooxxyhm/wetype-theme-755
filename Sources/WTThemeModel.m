@@ -31,7 +31,7 @@ NSDictionary *WTDefaults(void) {
     return @{WTEnabled:@NO, WTPalette:@(WTPaletteOriginal), WTRadius:@9, WTGap:@0, WTFont:@0,
              WTAutoReload:@YES, WTCustomColors:@{}, WTFontAsset:@{}, WTIconAssets:@{}, WTAudioAsset:@{}, WTReturnMode:@(WTReturnOriginal), WTReturnText:@"", @"elementMetrics":@{}, WTReturnStatesKey:@{}, WTLogoKey:@{}, WTCandidateBackgroundVisible:@YES, WTToolbarBackgroundVisible:@YES, WTSpaceKey:@{}, WTFontLibrary:@[], WTAudioLibrary:@[], @"colorHistory":@{}, @"favoriteColors":@[], WTKeyLayouts:@{}, WTKeyReplacementText:@{}, WTLinkedKeyLayouts:@{}, WTKeyAppearance:@{},
              WTKeySwaps:@[], WTKeyColorMode:@YES, WTKeyShadowMode:@YES, WTGlobalKeyShadow:@{},
-             WTShuangpinEnabled:@NO, WTShuangpinScheme:@"xiaohe", WTShuangpinFullLabel:@NO, WTShuangpinHintSize:@9};
+             WTShuangpinEnabled:@NO, WTShuangpinScheme:@"xiaohe", WTShuangpinFullLabel:@NO, WTShuangpinHintSize:@11};
 }
 
 NSDictionary *WTValidatedSettings(NSDictionary *saved) {
@@ -49,7 +49,7 @@ NSDictionary *WTValidatedSettings(NSDictionary *saved) {
     if ([scheme isKindOfClass:NSString.class] && [scheme length] <= 32) valid[WTShuangpinScheme] = scheme;
     NSDictionary *maximum = @{WTEnabled:@1, WTPalette:@(WTPaletteMatte), WTRadius:@14, WTGap:@3, WTFont:@2,
                               WTAutoReload:@1, WTLiveApply:@1, WTReturnMode:@(WTReturnCustomImage), WTCandidateBackgroundVisible:@1, WTToolbarBackgroundVisible:@1,
-                              WTShuangpinHintSize:@14};
+                              WTShuangpinHintSize:@16};
     for (NSString *key in maximum) {
         NSNumber *number = saved[key];
         if ([number isKindOfClass:NSNumber.class] && isfinite(number.doubleValue) &&

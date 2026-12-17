@@ -319,7 +319,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"键帽右上角以小字显示该键的双拼声母与韵母，照常双拼输入不受影响。改完后重新唤起键盘生效。";
+    if (section == 0) return @"字母下方显示该键的双拼声母与韵母，多个韵母分行显示。照常双拼输入不受影响，改完后重新唤起键盘生效。";
     return nil;
 }
 
@@ -357,7 +357,7 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else {
         cell.textLabel.text = @"角标字号";
-        NSNumber *size = self.values[WTShuangpinHintSize] ?: @9;
+        NSNumber *size = self.values[WTShuangpinHintSize] ?: @11;
         cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ pt", size];
     }
     return cell;
@@ -388,8 +388,8 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     } else if (path.section == 1) {
         // 字号：用系统告警的简易步进
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"角标字号"
-            message:@"建议 8–11 pt，字越大越占键帽空间。" preferredStyle:UIAlertControllerStyleAlert];
-        for (NSNumber *size in @[@7, @8, @9, @10, @11, @12]) {
+            message:@"建议 10–12 pt，多个韵母会自动分行。" preferredStyle:UIAlertControllerStyleAlert];
+        for (NSNumber *size in @[@8, @9, @10, @11, @12, @13, @14]) {
             [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ pt", size]
                 style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
                     [self writeKey:WTShuangpinHintSize value:size];

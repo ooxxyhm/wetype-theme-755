@@ -106,13 +106,22 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
 
     NSString *name = WTSHKeyName(key);
     NSString *text = enabled && WTSHIsLetter(name) ? WTShuangpinHintText(settings, name) : nil;
-
+    UIView *mainLabel = WTObject(key, NSSelectorFromString(@"label"));
     UILabel *label = objc_getAssociatedObject(key, &WTSHLabelKey);
+
     if (!text.length) {
         if (label.superview) [label removeFromSuperview];
         objc_setAssociatedObject(key, &WTSHTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        // 无角标时把主字母恢复原位
+        if ([mainLabel isKindOfClass:UIView.class] && !CGAffineTransformIsIdentity(mainLabel.transform))
+            mainLabel.transform = CGAffineTransformIdentity;
         return;
     }
+
+    // 多个可选韵母（以 / 分隔）改为分行显示，避免长文本被压缩成小字
+    NSArray<NSString *> *parts = [text componentsSeparatedByString:@"/"];
+    NSUInteger lines = MAX(1, parts.count);
+    NSString *display = [text stringByReplacingOccurrencesOfString:@"/" withString:@"\n"];
 
     NSString *cached = objc_getAssociatedObject(key, &WTSHTextKey);
     BOOL textChanged = ![cached isEqualToString:text];
@@ -122,13 +131,15 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
         label.userInteractionEnabled = NO;
         label.backgroundColor = UIColor.clearColor;
         label.lineBreakMode = NSLineBreakByClipping;
+        label.numberOfLines = 0;                 // 支持多行
         label.adjustsFontSizeToFitWidth = YES;
-        label.minimumScaleFactor = 0.45;
+        label.minimumScaleFactor = 0.7;          // 不再压缩到极小
         label.textAlignment = NSTextAlignmentCenter;
         objc_setAssociatedObject(key, &WTSHLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // 缓存键用原始 text（含 /），显示文本用换行版
     if (textChanged) {
-        label.text = text;
+        label.text = display;
         objc_setAssociatedObject(key, &WTSHTextKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     }
 
@@ -153,20 +164,32 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
     BOOL dark = key.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     label.textColor = (tint ?: (dark ? UIColor.whiteColor : UIColor.blackColor));
 
-    CGFloat size = [settings[WTShuangpinHintSize] doubleValue];
-    if (size < 6 || size > 14) size = 9;
-    UIFont *font = [UIFont systemFontOfSize:size weight:UIFontWeightMedium];
-    if (![label.font isEqual:font]) label.font = font;
-
-    // 角标放在键帽右上角，避开中央主字母（等你真机验证后可微调系数）
+    // 角标放到字母下方。布局：上半区留给主字母，下半区放角标。
     CGRect bounds = key.bounds;
     CGFloat w = CGRectGetWidth(bounds), h = CGRectGetHeight(bounds);
-    CGFloat labelW = w * 0.72;
-    CGFloat labelH = h * 0.34;
+    CGFloat top = h * 0.50;                       // 字母/角标分界
+    CGFloat labelW = w - 4;
     CGFloat x = (w - labelW) / 2;
-    CGFloat y = h * 0.06;
+    CGFloat labelH = MAX(0, h - top - 2);         // 角标可用高度
+    CGFloat y = top + 1;
     CGRect frame = CGRectMake(x, y, labelW, labelH);
     if (!CGRectEqualToRect(label.frame, frame)) label.frame = frame;
+
+    // 字号：以设置值为基准，再受角标区高度约束，保证 lines 行都放得下且清晰
+    CGFloat size = [settings[WTShuangpinHintSize] doubleValue];
+    if (size < 6 || size > 16) size = 11;
+    CGFloat byHeight = labelH / (CGFloat)lines * 0.92;   // 每行留一点行距
+    CGFloat lineSize = MIN(size, byHeight);
+    if (lineSize < 7) lineSize = 7;                       // 保证可读下限
+    UIFont *font = [UIFont systemFontOfSize:lineSize weight:UIFontWeightSemibold];
+    if (![label.font isEqual:font]) label.font = font;
+
+    // 主字母上移到键帽上半区，给下方角标腾空间（用 transform，不改原生 frame，避免与插件字号逻辑冲突）
+    if ([mainLabel isKindOfClass:UIView.class]) {
+        CGFloat lift = h * 0.17;
+        CGAffineTransform want = CGAffineTransformMakeTranslation(0, -lift);
+        if (!CGAffineTransformEqualToTransform(mainLabel.transform, want)) mainLabel.transform = want;
+    }
 
     if (label.superview != key) [key addSubview:label];
 }
