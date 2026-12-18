@@ -120,15 +120,17 @@ NSString *WTShuangpinHintText(NSDictionary *settings, NSString *letter) {
     NSString *finals = alt.length ? [NSString stringWithFormat:@"%@/%@", y, alt] : y;
 
     BOOL full = [settings[WTShuangpinFullLabel] boolValue];
-    // 完整模式：声母+韵母都写出（如 Q → q·iu，U → sh·u）
+    // 分隔符用 "-" 而非 "·"：部分键盘字体不含间隔号，会渲染成方块（缺字形）。
+    // 多个韵母仍用 "/" 连写在同一行，绝不拆行——拆行会因键帽高度不足被裁切。
+    // 完整模式：声母+韵母都写出（如 Q → q-iu，U → sh-u）
     if (full) {
         if (!s.length) return finals.length ? finals : nil;
-        return finals.length ? [NSString stringWithFormat:@"%@·%@", s, finals] : s;
+        return finals.length ? [NSString stringWithFormat:@"%@-%@", s, finals] : s;
     }
     // 智能模式：单声母与字母同形时省略，只留韵母；双声母键单独标出
     BOOL single = s.length == 1 && [s caseInsensitiveCompare:key] == NSOrderedSame;
     if (!single && s.length) {
-        return finals.length ? [NSString stringWithFormat:@"%@·%@", s, finals] : s;
+        return finals.length ? [NSString stringWithFormat:@"%@-%@", s, finals] : s;
     }
     return finals.length ? finals : nil;
 }
@@ -200,11 +202,12 @@ static UIColor *WTSHMainColor(id label, NSAttributedString *current, UIColor *fa
     return [color isKindOfClass:UIColor.class] ? color : fallback;
 }
 
-// 构造合并富文本：第一行主字母（原字体/色），其余行双拼提示（小字/同色系）。
+// 构造合并富文本：第一行主字母（原字体/色），第二行双拼提示（小字/同色系）。
+// v10：提示强制压在单行（多个韵母用 "/" 连写，声母韵母用 "-" 连接），绝不再拆行。
+// 之前按 "/" 拆成多行，加上字母行共 3 行，行高超过键帽高度导致后面几行被裁切。
 static NSAttributedString *WTSHComposeText(NSString *letter, NSString *text,
                                            UIFont *mainFont, UIColor *mainColor,
                                            UIColor *tint, NSDictionary *settings) {
-    NSArray<NSString *> *parts = [text componentsSeparatedByString:@"/"];
     NSMutableAttributedString *composed = [NSMutableAttributedString new];
 
     NSMutableParagraphStyle *mainStyle = [NSMutableParagraphStyle new];
@@ -218,8 +221,14 @@ static NSAttributedString *WTSHComposeText(NSString *letter, NSString *text,
     };
     [composed appendAttributedString:[[NSAttributedString alloc] initWithString:letter attributes:mainAttrs]];
 
+    // 提示字号：以设定值为基准，行太长时按比例缩小，保证单行能塞进键帽宽度。
+    // 26 键全键盘单个键帽约 60pt 宽，11pt 粗体约可容纳 7~8 个字符；超过则等比缩，下限 7pt。
     CGFloat size = [settings[WTShuangpinHintSize] doubleValue];
     if (size < 7 || size > 16) size = 11;
+    NSUInteger count = text.length;
+    CGFloat capacity = 8.0;
+    if (count > (NSUInteger)capacity) size = MAX(7.0, size * capacity / (CGFloat)count);
+
     UIFont *hintFont = [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
     NSMutableParagraphStyle *hintStyle = [NSMutableParagraphStyle new];
     hintStyle.alignment = NSTextAlignmentCenter;
@@ -230,11 +239,8 @@ static NSAttributedString *WTSHComposeText(NSString *letter, NSString *text,
         NSForegroundColorAttributeName: tint,
         NSParagraphStyleAttributeName: hintStyle,
     };
-    for (NSString *part in parts) {
-        if (!part.length) continue;
-        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:hintAttrs]];
-        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:part attributes:hintAttrs]];
-    }
+    [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:hintAttrs]];
+    [composed appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:hintAttrs]];
     return composed;
 }
 
@@ -320,10 +326,11 @@ static void WTSHApply(UIView *key, NSDictionary *settings) {
     ((void (*)(id, SEL, NSAttributedString *))objc_msgSend)(label, @selector(setAttributedText:), composed);
     if ([label respondsToSelector:@selector(setTextAlignment:)])
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setTextAlignment:), NSTextAlignmentCenter);
+    // 固定 2 行（字母 + 提示）：绝不允许自动换行产生第 3 行被键帽裁切。
     if ([label respondsToSelector:@selector(setNumberOfLines:)])
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setNumberOfLines:), 0);
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setNumberOfLines:), 2);
     if ([label respondsToSelector:@selector(setLineBreakMode:)])
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setLineBreakMode:), NSLineBreakByWordWrapping);
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setLineBreakMode:), NSLineBreakByClipping);
     if ([label respondsToSelector:@selector(setAdjustsFontSizeToFitWidth:)])
         ((void (*)(id, SEL, BOOL))objc_msgSend)(label, @selector(setAdjustsFontSizeToFitWidth:), NO);
 
