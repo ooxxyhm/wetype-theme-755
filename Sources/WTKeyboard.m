@@ -358,11 +358,15 @@ static void WTStyleKeyLabels(UIView *key) {
 static void WTSetTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetTitle(key, selector, title);
     WTStyleKeyLabels(key);
+    // 收起/唤醒走视图复用：微信重排字母、重置 transform，但不触发按键 layoutSubviews。
+    // 保守版 reassert 仅在角标正显示时恢复上移，角标未创建时绝不干预（避免开局误清）。
+    WTReassertShuangpinHint(key, WTCurrent);
 }
 
 static void WTSetUpTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetUpTitle(key, selector, title);
     WTStyleKeyLabels(key);
+    WTReassertShuangpinHint(key, WTCurrent);
 }
 
 static UIFont *WTCandidateFont(id view, SEL selector) {

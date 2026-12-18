@@ -11,6 +11,17 @@ static char WTSHTextKey;
 static char WTSHSubLabelHiddenKey;
 static char WTSHRaisedKey;   // 标记主字母已被本功能 transform 上移
 
+// 主字母上移的统一实现：按当前 key 高度计算位移，打标记供字号布局 suspend/restore 使用。
+static void WTSHRaiseMainLabel(UIView *key, UIView *mainLabel) {
+    if (![mainLabel isKindOfClass:UIView.class]) return;
+    CGFloat h = CGRectGetHeight(key.bounds);
+    if (h <= 0) return;
+    CGFloat lift = h * 0.17;
+    CGAffineTransform want = CGAffineTransformMakeTranslation(0, -lift);
+    if (!CGAffineTransformEqualToTransform(mainLabel.transform, want)) mainLabel.transform = want;
+    objc_setAssociatedObject(mainLabel, &WTSHRaisedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 CGAffineTransform WTShuangpinSuspendLabelTransform(UIView *label) {
     // 只有被本功能上移过的 label 才归位；返回 identity 表示无需处理
     BOOL raised = [objc_getAssociatedObject(label, &WTSHRaisedKey) boolValue];
@@ -264,12 +275,7 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
 
     // 主字母上移到键帽上半区，给下方角标腾空间（用 transform，不改原生 frame）。
     // 打标记供字号布局在读写 frame 前后临时归位，避免 transform 污染 frame 导致字母漂移回位。
-    if ([mainLabel isKindOfClass:UIView.class]) {
-        CGFloat lift = h * 0.17;
-        CGAffineTransform want = CGAffineTransformMakeTranslation(0, -lift);
-        if (!CGAffineTransformEqualToTransform(mainLabel.transform, want)) mainLabel.transform = want;
-        objc_setAssociatedObject(mainLabel, &WTSHRaisedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    WTSHRaiseMainLabel(key, mainLabel);
 
     // 隐藏原生上滑数字/符号提示（subLabel），避免与字母、角标重叠。
     // 记住原始 hidden 状态，切到英文面板/关闭功能时恢复。
@@ -280,4 +286,26 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
     }
 
     if (label.superview != key) [key addSubview:label];
+}
+
+void WTReassertShuangpinHint(UIView *key, NSDictionary *settings) {
+    if (![key isKindOfClass:UIView.class]) return;
+    if (![settings[WTShuangpinEnabled] boolValue]) return;
+
+    // 关键保护：只有该键当前确实挂着双拼角标（=layoutSubviews 已判定要显示）时，
+    // 才恢复被视图复用重置的上移。初始化早期角标尚未创建，绝不触碰 transform，
+    // 从而避开 v5 那种「name 未就绪误清上移 → 开局重合」的回归。
+    UILabel *label = objc_getAssociatedObject(key, &WTSHLabelKey);
+    if (!label || label.superview != key) return;
+
+    UIView *mainLabel = WTObject(key, NSSelectorFromString(@"label"));
+    WTSHRaiseMainLabel(key, mainLabel);
+
+    // 同步恢复上滑数字/符号提示的隐藏状态（复用时也可能被还原为可见）
+    UIView *subLabel = WTObject(key, NSSelectorFromString(@"subLabel"));
+    if ([subLabel isKindOfClass:UIView.class] && !subLabel.hidden) {
+        if (!objc_getAssociatedObject(key, &WTSHSubLabelHiddenKey))
+            objc_setAssociatedObject(key, &WTSHSubLabelHiddenKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        subLabel.hidden = YES;
+    }
 }

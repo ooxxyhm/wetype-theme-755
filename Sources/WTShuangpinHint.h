@@ -16,6 +16,12 @@ FOUNDATION_EXPORT NSString *WTShuangpinHintText(NSDictionary *settings, NSString
 // 在 WBKeyView 的 layoutSubviews 中调用；内部自行读取设置、创建/移除角标
 FOUNDATION_EXPORT void WTApplyShuangpinHint(UIView *key, NSDictionary *settings);
 
+// 视图复用/收起唤醒时，微信通过 setTitle: 重排字母、把主字母 transform 重置为 identity，
+// 但该路径不触发按键 layoutSubviews，导致角标还在、字母掉回原位而重合。
+// 在 setTitle:/setUpTitle: 末尾调用本函数：仅当该键当前正显示双拼角标时重新断言上移，
+// 角标不存在时绝不触碰 transform（避免初始化早期误清）。非破坏性，可安全重复调用。
+FOUNDATION_EXPORT void WTReassertShuangpinHint(UIView *key, NSDictionary *settings);
+
 // 供原按键字号布局（WTSizeLabel）在读写 label.frame 前后调用：
 // 角标显示时主字母被 transform 上移，frame 语义会变成"变换后包围盒"，
 // 若被字号逻辑当作原始 frame 缓存会导致字母漂移回位。
