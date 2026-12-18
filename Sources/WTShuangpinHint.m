@@ -13,6 +13,8 @@
 // 提示都作为同一段 attributedText 的两行一起被摆布，永远不会出现「重合」。
 static char WTSHComposedKey;       // key -> 是否由本功能接管了 label 富文本
 static char WTSHSubLabelHiddenKey; // key -> subLabel 原始 hidden 状态（NSNumber）
+static char WTSHOrigFontKey;       // key -> 接管前主字母的原始 UIFont（还原时避免用被压小的字号）
+static char WTSHOrigColorKey;      // key -> 接管前主字母的原始 UIColor
 
 // 微信输入法面板类型（见 WTKeyAppearancePreview.m 的面板表）：
 // 1=拼音9键 2=数字9键 3=数字26键 4=英文26键 5=中文26键拼音 6=手写
@@ -202,53 +204,80 @@ static UIColor *WTSHMainColor(id label, NSAttributedString *current, UIColor *fa
     return [color isKindOfClass:UIColor.class] ? color : fallback;
 }
 
-// 构造合并富文本：第一行主字母（原字体/色），第二行双拼提示（小字/同色系）。
-// v10：提示强制压在单行（多个韵母用 "/" 连写，声母韵母用 "-" 连接），绝不再拆行。
-// 之前按 "/" 拆成多行，加上字母行共 3 行，行高超过键帽高度导致后面几行被裁切。
+// 构造合并富文本：第一行主字母，第二行双拼提示（一行内主韵母+备选韵母）。
+// v11：单行连写（v10）塞不下长韵母（ong/iong、iang/uang 缩到 7pt 仍超 40pt 键帽宽）；
+// 三行分行（v9）又超过约 33pt 键帽高被裁。故采用"字母 18pt + 提示单行内联"：
+// 主韵母用设置字号，备选韵母用约 0.72 倍小字跟在后面（如 ong + 小字 iong）。
+// 这样 iang/uang 宽约 22+11=33pt < 40pt，总高约 20+11=31pt < 33pt，宽高都放得下，
+// 且字母只从 22pt 缩到 18pt，视觉上仍是主视觉。
 static NSAttributedString *WTSHComposeText(NSString *letter, NSString *text,
                                            UIFont *mainFont, UIColor *mainColor,
                                            UIColor *tint, NSDictionary *settings) {
     NSMutableAttributedString *composed = [NSMutableAttributedString new];
 
+    // 字母行：保留主题字体家族，字号压到 ≤18pt（22→18，仍是最大视觉元素）。
+    UIFont *base = [mainFont isKindOfClass:UIFont.class] ? mainFont : [UIFont systemFontOfSize:22];
+    CGFloat letterSize = base.pointSize;
+    if (letterSize > 18) letterSize = 18;
+    if (letterSize < 13) letterSize = 13;
+    UIFont *letterFont = [base fontWithSize:letterSize] ?: [UIFont systemFontOfSize:letterSize weight:UIFontWeightRegular];
+
     NSMutableParagraphStyle *mainStyle = [NSMutableParagraphStyle new];
     mainStyle.alignment = NSTextAlignmentCenter;
     mainStyle.lineBreakMode = NSLineBreakByClipping;
     mainStyle.lineSpacing = 0;
+    mainStyle.minimumLineHeight = 20;
+    mainStyle.maximumLineHeight = 20;
     NSDictionary *mainAttrs = @{
-        NSFontAttributeName: mainFont ?: [UIFont systemFontOfSize:22],
+        NSFontAttributeName: letterFont,
         NSForegroundColorAttributeName: mainColor ?: tint,
         NSParagraphStyleAttributeName: mainStyle,
     };
     [composed appendAttributedString:[[NSAttributedString alloc] initWithString:letter attributes:mainAttrs]];
 
-    // 提示字号：以设定值为基准，行太长时按比例缩小，保证单行能塞进键帽宽度。
-    // 26 键全键盘单个键帽约 60pt 宽，11pt 粗体约可容纳 7~8 个字符；超过则等比缩，下限 7pt。
+    // 提示行字号跟随设置（7~11pt），行高 11pt；总高 20+11=31pt < 键帽 33pt。
     CGFloat size = [settings[WTShuangpinHintSize] doubleValue];
-    if (size < 7 || size > 16) size = 11;
-    NSUInteger count = text.length;
-    CGFloat capacity = 8.0;
-    if (count > (NSUInteger)capacity) size = MAX(7.0, size * capacity / (CGFloat)count);
-
+    if (size < 7 || size > 11) size = 10;
     UIFont *hintFont = [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
     NSMutableParagraphStyle *hintStyle = [NSMutableParagraphStyle new];
     hintStyle.alignment = NSTextAlignmentCenter;
     hintStyle.lineBreakMode = NSLineBreakByClipping;
     hintStyle.lineSpacing = 0;
+    hintStyle.minimumLineHeight = 11;
+    hintStyle.maximumLineHeight = 11;
     NSDictionary *hintAttrs = @{
         NSFontAttributeName: hintFont,
         NSForegroundColorAttributeName: tint,
         NSParagraphStyleAttributeName: hintStyle,
     };
+    NSArray<NSString *> *parts = [text componentsSeparatedByString:@"/"];
+    // 备选韵母用更小字号，同一行内联，避免换行被裁。
+    // 主段较长（如 iang/uang）时进一步压小备选段，保证整行塞进约 40pt 键帽宽。
+    NSUInteger mainLen = parts.count ? parts[0].length : 0;
+    CGFloat altScale = mainLen >= 4 ? 0.58 : 0.72;
+    CGFloat altSize = MAX(5.5, size * altScale);
+    UIFont *altFont = [UIFont systemFontOfSize:altSize weight:UIFontWeightSemibold];
+    NSMutableDictionary *altAttrs = [hintAttrs mutableCopy];
+    altAttrs[NSFontAttributeName] = altFont;
+
     [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:hintAttrs]];
-    [composed appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:hintAttrs]];
+    for (NSUInteger i = 0; i < parts.count; i++) {
+        NSString *part = parts[i];
+        if (!part.length) continue;
+        if (i > 0) [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"/" attributes:altAttrs]];
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:part attributes:(i > 0 ? altAttrs : hintAttrs)]];
+    }
     return composed;
 }
 
 // 还原为只有主字母的单行富文本（关闭功能/切到非中文面板时）。
-static void WTSHRestoreMainLabel(id label, NSString *letter, UIColor *fallback) {
+// 字体/色优先用接管前缓存的原始值，避免从被压小的 16pt 富文本提取导致字母回不去。
+static void WTSHRestoreMainLabel(UIView *key, id label, NSString *letter, UIColor *fallback) {
     NSAttributedString *current = WTSHCurrentText(label);
-    UIFont *font = WTSHMainFont(label, current);
-    UIColor *color = WTSHMainColor(label, current, fallback);
+    UIFont *cachedFont = objc_getAssociatedObject(key, &WTSHOrigFontKey);
+    UIColor *cachedColor = objc_getAssociatedObject(key, &WTSHOrigColorKey);
+    UIFont *font = [cachedFont isKindOfClass:UIFont.class] ? cachedFont : WTSHMainFont(label, current);
+    UIColor *color = [cachedColor isKindOfClass:UIColor.class] ? cachedColor : WTSHMainColor(label, current, fallback);
     NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
     style.alignment = NSTextAlignmentCenter;
     style.lineBreakMode = NSLineBreakByClipping;
@@ -296,7 +325,7 @@ static void WTSHApply(UIView *key, NSDictionary *settings) {
     // 不满足显示条件：若本功能接管过，则还原字母与 subLabel；否则完全不干预。
     if (!shouldShow) {
         if ([objc_getAssociatedObject(key, &WTSHComposedKey) boolValue]) {
-            WTSHRestoreMainLabel(label, name, WTSHHintColor(key, settings));
+            WTSHRestoreMainLabel(key, label, name, WTSHHintColor(key, settings));
             WTSHRestoreSubLabel(key);
             objc_setAssociatedObject(key, &WTSHComposedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -306,7 +335,7 @@ static void WTSHApply(UIView *key, NSDictionary *settings) {
     NSString *text = WTShuangpinHintText(settings, name);
     if (!text.length) {
         if ([objc_getAssociatedObject(key, &WTSHComposedKey) boolValue]) {
-            WTSHRestoreMainLabel(label, name, WTSHHintColor(key, settings));
+            WTSHRestoreMainLabel(key, label, name, WTSHHintColor(key, settings));
             WTSHRestoreSubLabel(key);
             objc_setAssociatedObject(key, &WTSHComposedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -321,12 +350,20 @@ static void WTSHApply(UIView *key, NSDictionary *settings) {
     UIColor *tint = WTSHHintColor(key, settings);
     UIFont *mainFont = WTSHMainFont(label, current);
     UIColor *mainColor = WTSHMainColor(label, current, tint);
+    // 首次接管前缓存原始字体/色：此刻 current 仍是原生单行字母（原始字号）。
+    // 之后 current 变成我们压到 16pt 的富文本，绝不能再覆盖缓存，否则还原时字母变小。
+    if (![objc_getAssociatedObject(key, &WTSHComposedKey) boolValue]) {
+        if ([mainFont isKindOfClass:UIFont.class])
+            objc_setAssociatedObject(key, &WTSHOrigFontKey, mainFont, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if ([mainColor isKindOfClass:UIColor.class])
+            objc_setAssociatedObject(key, &WTSHOrigColorKey, mainColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     NSAttributedString *composed = WTSHComposeText(name, text, mainFont, mainColor, tint, settings);
 
     ((void (*)(id, SEL, NSAttributedString *))objc_msgSend)(label, @selector(setAttributedText:), composed);
     if ([label respondsToSelector:@selector(setTextAlignment:)])
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setTextAlignment:), NSTextAlignmentCenter);
-    // 固定 2 行（字母 + 提示）：绝不允许自动换行产生第 3 行被键帽裁切。
+    // 固定 2 行（字母 + 一行内联提示），提示含备选韵母时靠小字号同段显示，绝不换行。
     if ([label respondsToSelector:@selector(setNumberOfLines:)])
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setNumberOfLines:), 2);
     if ([label respondsToSelector:@selector(setLineBreakMode:)])
