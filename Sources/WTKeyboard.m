@@ -265,9 +265,8 @@ static void WTStyleLabel(id label, NSDictionary *fontPrefs, NSNumber *pointSize,
 
 static void WTSizeLabelCore(UIView *label, UIView *key, NSNumber *pointSize, BOOL hint);
 
-// 双拼角标会把主字母用 transform 上移；transform 非 identity 时 label.frame
-// 是"变换后的包围盒"，若被字号逻辑当作原始 frame 缓存，字母会漂移回原位与角标重合。
-// 计算前后 suspend/restore 归位 transform，保证这里始终基于干净的 frame 工作。
+// v9 起双拼提示与主字母合并为同一个 label 的富文本，不再使用 transform 上移；
+// 下面两个 hook 调用退化为 no-op（见 WTShuangpinHint.m），保留仅为兼容旧签名。
 static void WTSizeLabel(UIView *label, UIView *key, NSNumber *pointSize, BOOL hint) {
     CGAffineTransform raised = WTShuangpinSuspendLabelTransform(label);
     WTSizeLabelCore(label, key, pointSize, hint);
@@ -358,8 +357,8 @@ static void WTStyleKeyLabels(UIView *key) {
 static void WTSetTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetTitle(key, selector, title);
     WTStyleKeyLabels(key);
-    // 收起/唤醒走视图复用：微信重排字母、重置 transform，但不触发按键 layoutSubviews。
-    // 保守版 reassert 仅在角标正显示时恢复上移，角标未创建时绝不干预（避免开局误清）。
+    // 收起/唤醒走视图复用时微信会重排字母、把富文本重置为单行；reassert 会重新注入
+    // 合并富文本（字母+提示），仅在该键当前应显示提示时生效，天然幂等。
     WTReassertShuangpinHint(key, WTCurrent);
 }
 

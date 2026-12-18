@@ -6,83 +6,13 @@
 // 注意：WTShuangpinEnabled / WTShuangpinScheme / WTShuangpinFullLabel /
 // WTShuangpinHintSize 四个常量在 WTThemeModel.m 中定义，此处经 WTTheme.h 引用即可。
 
-static char WTSHLabelKey;
-static char WTSHTextKey;
-static char WTSHSubLabelHiddenKey;
-static char WTSHRaisedKey;       // 标记主字母已被本功能 transform 上移
-static char WTSHWantTransformKey;// 存放本功能期望的上移 transform（NSValue）
-static char WTSHSuspendKey;      // suspend 期间临时允许归位，避免与 hook 打架
-
-// ── 持久锁 ────────────────────────────────────────────────────────────────
-// 微信在键盘视图复用时会直接把字母 label 的 transform 重置为 identity，且该路径
-// 不触发按键 layoutSubviews / setTitle —— 这是"收起再唤醒后字母掉回原位与角标重合"
-// 的根因。仅靠补调用时机无法穷举重置点，故直接 hook 字母 label 所属类的 setTransform:：
-// 只要该 label 被本功能上移过（有 want 值），任何对 identity 的设置都被强制还原，
-// 让上移成为 label 自身不可被外部抹除的状态。suspend（字号布局临时归位）期间经
-// WTSHSuspendKey 放行。
-typedef void (*WTSetTransformIMP)(id, SEL, CGAffineTransform);
-// 每个 label 类各存一份原始 IMP（class -> NSValue(IMP)），避免多类共用一个导致调用错实现。
-static NSMutableDictionary<NSString *, NSValue *> *WTSHOrigByClass;
-
-static void WTSHPatchedSetTransform(id self, SEL _cmd, CGAffineTransform transform) {
-    if (![objc_getAssociatedObject(self, &WTSHSuspendKey) boolValue]) {
-        NSValue *want = objc_getAssociatedObject(self, &WTSHWantTransformKey);
-        if (want && CGAffineTransformIsIdentity(transform))
-            transform = want.CGAffineTransformValue;
-    }
-    NSString *key = NSStringFromClass(object_getClass(self));
-    WTSetTransformIMP original = (WTSetTransformIMP)[WTSHOrigByClass[key] pointerValue];
-    if (original) original(self, _cmd, transform);
-}
-
-static void WTSHEnsureTransformHook(UIView *label) {
-    if (![label isKindOfClass:UIView.class]) return;
-    if (!WTSHOrigByClass) WTSHOrigByClass = [NSMutableDictionary new];
-    Class cls = object_getClass(label);
-    NSString *key = NSStringFromClass(cls);
-    if (WTSHOrigByClass[key]) return;   // 该类已 hook
-    Method method = class_getInstanceMethod(cls, @selector(setTransform:));
-    if (!method) return;
-    // 先记录"替换前实际会调用的实现"（继承时即父类实现），再用 class_replaceMethod
-    // 仅在 cls 上装补丁。切勿用 class_addMethod + method_setImplementation 的组合：
-    // addMethod 成功后 setImplementation 返回的 old IMP 就是补丁自身，会造成递归。
-    IMP original = method_getImplementation(method);
-    class_replaceMethod(cls, @selector(setTransform:), (IMP)WTSHPatchedSetTransform,
-                        method_getTypeEncoding(method));
-    WTSHOrigByClass[key] = [NSValue valueWithPointer:original];
-}
-
-// 主字母上移的统一实现：按当前 key 高度计算位移，安装持久锁 hook 并记下 want 值。
-static void WTSHRaiseMainLabel(UIView *key, UIView *mainLabel) {
-    if (![mainLabel isKindOfClass:UIView.class]) return;
-    CGFloat h = CGRectGetHeight(key.bounds);
-    if (h <= 0) return;
-    CGFloat lift = h * 0.17;
-    CGAffineTransform want = CGAffineTransformMakeTranslation(0, -lift);
-    WTSHEnsureTransformHook(mainLabel);
-    objc_setAssociatedObject(mainLabel, &WTSHWantTransformKey,
-                             [NSValue valueWithCGAffineTransform:want], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!CGAffineTransformEqualToTransform(mainLabel.transform, want)) mainLabel.transform = want;
-    objc_setAssociatedObject(mainLabel, &WTSHRaisedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-CGAffineTransform WTShuangpinSuspendLabelTransform(UIView *label) {
-    // 只有被本功能上移过的 label 才归位；返回 identity 表示无需处理
-    BOOL raised = [objc_getAssociatedObject(label, &WTSHRaisedKey) boolValue];
-    if (!raised) return CGAffineTransformIdentity;
-    CGAffineTransform t = label.transform;
-    // 临时放行：suspend 期间 hook 不拦截 identity，字号布局拿到干净的 frame
-    objc_setAssociatedObject(label, &WTSHSuspendKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    label.transform = CGAffineTransformIdentity;
-    objc_setAssociatedObject(label, &WTSHSuspendKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return t;
-}
-
-void WTShuangpinRestoreLabelTransform(UIView *label, CGAffineTransform transform) {
-    if (CGAffineTransformIsIdentity(transform)) return;  // suspend 未归位，无需还原
-    label.transform = transform;
-    objc_setAssociatedObject(label, &WTSHRaisedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
+// ── 关联对象 key ────────────────────────────────────────────────────────
+// v9 架构：字母与双拼提示合并进「同一个 label 的富文本」，物理上无法分离。
+// 不再创建独立角标 label，也不再用 transform 移动主字母 —— 微信无论用什么路径
+// （setTitle/setUpTitle/视图复用/直接改 frame、center、layer）重置字母，字母与
+// 提示都作为同一段 attributedText 的两行一起被摆布，永远不会出现「重合」。
+static char WTSHComposedKey;       // key -> 是否由本功能接管了 label 富文本
+static char WTSHSubLabelHiddenKey; // key -> subLabel 原始 hidden 状态（NSNumber）
 
 // 微信输入法面板类型（见 WTKeyAppearancePreview.m 的面板表）：
 // 1=拼音9键 2=数字9键 3=数字26键 4=英文26键 5=中文26键拼音 6=手写
@@ -220,68 +150,16 @@ static BOOL WTSHIsLetter(NSString *name) {
     return c >= 'A' && c <= 'Z';
 }
 
-void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
-    if (![key isKindOfClass:UIView.class]) return;
+// 读取当前 attributedText（对象未必是 UILabel 子类，用 respondsToSelector 保护）。
+static NSAttributedString *WTSHCurrentText(id label) {
+    SEL sel = @selector(attributedText);
+    if (![label respondsToSelector:sel]) return nil;
+    id value = ((id (*)(id, SEL))objc_msgSend)(label, sel);
+    return [value isKindOfClass:NSAttributedString.class] ? value : nil;
+}
 
-    BOOL enabled = [settings[WTShuangpinEnabled] boolValue];
-
-    NSString *name = WTSHKeyName(key);
-    UIView *mainLabel = WTObject(key, NSSelectorFromString(@"label"));
-    UIView *subLabel = WTObject(key, NSSelectorFromString(@"subLabel"));
-
-    // 排除法：英文/五笔/数字/符号/手写/笔画面板不显示，其余（中文拼音、双拼等）显示。
-    // 双拼会改变面板内部状态，无法用 panel==5 命中，故只排除已知的非中文键盘。
-    NSInteger panel = WTSHPanelType(key);
-    BOOL allowedPanel = !WTSHIsNonChinesePanel(panel);
-    NSString *text = (enabled && allowedPanel && WTSHIsLetter(name))
-        ? WTShuangpinHintText(settings, name) : nil;
-    UILabel *label = objc_getAssociatedObject(key, &WTSHLabelKey);
-
-    if (!text.length) {
-        if (label.superview) [label removeFromSuperview];
-        objc_setAssociatedObject(key, &WTSHTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        // 恢复上移：仅在确实读到按键名时执行。name 尚未就绪（键盘初始化时序）时
-        // 不干预 transform，避免把 layoutSubviews 刚设好的上移误清、导致字母掉回原位。
-        if (name.length && [mainLabel isKindOfClass:UIView.class]) {
-            // 先清 want 再归位，否则 setTransform: hook 会把 identity 拦截回上移值。
-            objc_setAssociatedObject(mainLabel, &WTSHWantTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (!CGAffineTransformIsIdentity(mainLabel.transform)) mainLabel.transform = CGAffineTransformIdentity;
-            objc_setAssociatedObject(mainLabel, &WTSHRaisedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        // 恢复原生上滑数字/符号提示（subLabel）到原状态
-        NSNumber *wasHidden = objc_getAssociatedObject(key, &WTSHSubLabelHiddenKey);
-        if (wasHidden && [subLabel isKindOfClass:UIView.class])
-            subLabel.hidden = wasHidden.boolValue;
-        objc_setAssociatedObject(key, &WTSHSubLabelHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-
-    // 多个可选韵母（以 / 分隔）改为分行显示，避免长文本被压缩成小字
-    NSArray<NSString *> *parts = [text componentsSeparatedByString:@"/"];
-    NSUInteger lines = MAX(1, parts.count);
-    NSString *display = [text stringByReplacingOccurrencesOfString:@"/" withString:@"\n"];
-
-    NSString *cached = objc_getAssociatedObject(key, &WTSHTextKey);
-    BOOL textChanged = ![cached isEqualToString:text];
-
-    if (!label) {
-        label = [UILabel new];
-        label.userInteractionEnabled = NO;
-        label.backgroundColor = UIColor.clearColor;
-        label.lineBreakMode = NSLineBreakByClipping;
-        label.numberOfLines = 0;                 // 支持多行
-        label.adjustsFontSizeToFitWidth = YES;
-        label.minimumScaleFactor = 0.7;          // 不再压缩到极小
-        label.textAlignment = NSTextAlignmentCenter;
-        objc_setAssociatedObject(key, &WTSHLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    // 缓存键用原始 text（含 /），显示文本用换行版
-    if (textChanged) {
-        label.text = display;
-        objc_setAssociatedObject(key, &WTSHTextKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    }
-
-    // 颜色跟随主题文字色；未启用主题时用系统 label 色
+// 读取主题文字色；未启用主题时用系统文字色。
+static UIColor *WTSHHintColor(UIView *key, NSDictionary *settings) {
     UIColor *tint = nil;
     if ([settings[WTEnabled] boolValue]) {
         SEL tintSel = NSSelectorFromString(@"tintColorForCurrentState");
@@ -300,61 +178,184 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
         }
     }
     BOOL dark = key.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    label.textColor = (tint ?: (dark ? UIColor.whiteColor : UIColor.blackColor));
+    return tint ?: (dark ? UIColor.whiteColor : UIColor.blackColor);
+}
 
-    // 角标放到字母下方。布局：上半区留给主字母，下半区放角标。
-    CGRect bounds = key.bounds;
-    CGFloat w = CGRectGetWidth(bounds), h = CGRectGetHeight(bounds);
-    CGFloat top = h * 0.50;                       // 字母/角标分界
-    CGFloat labelW = w - 4;
-    CGFloat x = (w - labelW) / 2;
-    CGFloat labelH = MAX(0, h - top - 2);         // 角标可用高度
-    CGFloat y = top + 1;
-    CGRect frame = CGRectMake(x, y, labelW, labelH);
-    if (!CGRectEqualToRect(label.frame, frame)) label.frame = frame;
+// 从当前富文本首字符提取主字母的字体与颜色，作为字母行样式基准（延续主题字体设置）。
+static UIFont *WTSHMainFont(id label, NSAttributedString *current) {
+    UIFont *font = current.length ? [current attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] : nil;
+    if (![font isKindOfClass:UIFont.class] && [label respondsToSelector:@selector(font)]) {
+        id value = ((id (*)(id, SEL))objc_msgSend)(label, @selector(font));
+        if ([value isKindOfClass:UIFont.class]) font = value;
+    }
+    return [font isKindOfClass:UIFont.class] ? font : [UIFont systemFontOfSize:22];
+}
 
-    // 字号：以设置值为基准，再受角标区高度约束，保证 lines 行都放得下且清晰
+static UIColor *WTSHMainColor(id label, NSAttributedString *current, UIColor *fallback) {
+    UIColor *color = current.length ? [current attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] : nil;
+    if (![color isKindOfClass:UIColor.class] && [label respondsToSelector:@selector(textColor)]) {
+        id value = ((id (*)(id, SEL))objc_msgSend)(label, @selector(textColor));
+        if ([value isKindOfClass:UIColor.class]) color = value;
+    }
+    return [color isKindOfClass:UIColor.class] ? color : fallback;
+}
+
+// 构造合并富文本：第一行主字母（原字体/色），其余行双拼提示（小字/同色系）。
+static NSAttributedString *WTSHComposeText(NSString *letter, NSString *text,
+                                           UIFont *mainFont, UIColor *mainColor,
+                                           UIColor *tint, NSDictionary *settings) {
+    NSArray<NSString *> *parts = [text componentsSeparatedByString:@"/"];
+    NSMutableAttributedString *composed = [NSMutableAttributedString new];
+
+    NSMutableParagraphStyle *mainStyle = [NSMutableParagraphStyle new];
+    mainStyle.alignment = NSTextAlignmentCenter;
+    mainStyle.lineBreakMode = NSLineBreakByClipping;
+    mainStyle.lineSpacing = 0;
+    NSDictionary *mainAttrs = @{
+        NSFontAttributeName: mainFont ?: [UIFont systemFontOfSize:22],
+        NSForegroundColorAttributeName: mainColor ?: tint,
+        NSParagraphStyleAttributeName: mainStyle,
+    };
+    [composed appendAttributedString:[[NSAttributedString alloc] initWithString:letter attributes:mainAttrs]];
+
     CGFloat size = [settings[WTShuangpinHintSize] doubleValue];
-    if (size < 6 || size > 16) size = 11;
-    CGFloat byHeight = labelH / (CGFloat)lines * 0.92;   // 每行留一点行距
-    CGFloat lineSize = MIN(size, byHeight);
-    if (lineSize < 7) lineSize = 7;                       // 保证可读下限
-    UIFont *font = [UIFont systemFontOfSize:lineSize weight:UIFontWeightSemibold];
-    if (![label.font isEqual:font]) label.font = font;
+    if (size < 7 || size > 16) size = 11;
+    UIFont *hintFont = [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
+    NSMutableParagraphStyle *hintStyle = [NSMutableParagraphStyle new];
+    hintStyle.alignment = NSTextAlignmentCenter;
+    hintStyle.lineBreakMode = NSLineBreakByClipping;
+    hintStyle.lineSpacing = 0;
+    NSDictionary *hintAttrs = @{
+        NSFontAttributeName: hintFont,
+        NSForegroundColorAttributeName: tint,
+        NSParagraphStyleAttributeName: hintStyle,
+    };
+    for (NSString *part in parts) {
+        if (!part.length) continue;
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:hintAttrs]];
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:part attributes:hintAttrs]];
+    }
+    return composed;
+}
 
-    // 主字母上移到键帽上半区，给下方角标腾空间（用 transform，不改原生 frame）。
-    // 打标记供字号布局在读写 frame 前后临时归位，避免 transform 污染 frame 导致字母漂移回位。
-    WTSHRaiseMainLabel(key, mainLabel);
+// 还原为只有主字母的单行富文本（关闭功能/切到非中文面板时）。
+static void WTSHRestoreMainLabel(id label, NSString *letter, UIColor *fallback) {
+    NSAttributedString *current = WTSHCurrentText(label);
+    UIFont *font = WTSHMainFont(label, current);
+    UIColor *color = WTSHMainColor(label, current, fallback);
+    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+    style.alignment = NSTextAlignmentCenter;
+    style.lineBreakMode = NSLineBreakByClipping;
+    NSMutableDictionary *attrs = [NSMutableDictionary dictionary];
+    if (font) attrs[NSFontAttributeName] = font;
+    if (color) attrs[NSForegroundColorAttributeName] = color;
+    attrs[NSParagraphStyleAttributeName] = style;
+    NSAttributedString *single = [[NSAttributedString alloc] initWithString:letter ?: @"" attributes:attrs];
+    if ([label respondsToSelector:@selector(setAttributedText:)])
+        ((void (*)(id, SEL, NSAttributedString *))objc_msgSend)(label, @selector(setAttributedText:), single);
+    if ([label respondsToSelector:@selector(setNumberOfLines:)])
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setNumberOfLines:), 1);
+}
 
-    // 隐藏原生上滑数字/符号提示（subLabel），避免与字母、角标重叠。
-    // 记住原始 hidden 状态，切到英文面板/关闭功能时恢复。
-    if ([subLabel isKindOfClass:UIView.class] && !subLabel.hidden) {
-        if (!objc_getAssociatedObject(key, &WTSHSubLabelHiddenKey))
-            objc_setAssociatedObject(key, &WTSHSubLabelHiddenKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        subLabel.hidden = YES;
+// 隐藏微信原生「上滑数字/符号」提示 subLabel，避免与字母/提示重合；记住原始状态。
+static void WTSHHideSubLabel(UIView *key) {
+    UIView *sub = WTObject(key, NSSelectorFromString(@"subLabel"));
+    if (![sub isKindOfClass:UIView.class]) return;
+    if (!objc_getAssociatedObject(key, &WTSHSubLabelHiddenKey))
+        objc_setAssociatedObject(key, &WTSHSubLabelHiddenKey, @(sub.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!sub.hidden) sub.hidden = YES;
+}
+
+// 恢复 subLabel 到接管前的状态。
+static void WTSHRestoreSubLabel(UIView *key) {
+    NSNumber *orig = objc_getAssociatedObject(key, &WTSHSubLabelHiddenKey);
+    UIView *sub = WTObject(key, NSSelectorFromString(@"subLabel"));
+    if ([sub isKindOfClass:UIView.class] && orig) sub.hidden = orig.boolValue;
+    objc_setAssociatedObject(key, &WTSHSubLabelHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// 核心：在 WBKeyView 的布局/标题时机调用。字母与提示合并进同一个 label 富文本。
+static void WTSHApply(UIView *key, NSDictionary *settings) {
+    if (![key isKindOfClass:UIView.class]) return;
+
+    BOOL enabled = [settings[WTShuangpinEnabled] boolValue];
+    NSString *name = WTSHKeyName(key);
+    id label = WTObject(key, NSSelectorFromString(@"label"));
+    if (!label || ![label respondsToSelector:@selector(setAttributedText:)]) return;
+
+    NSInteger panel = WTSHPanelType(key);
+    BOOL allowedPanel = !WTSHIsNonChinesePanel(panel);
+    BOOL shouldShow = enabled && allowedPanel && WTSHIsLetter(name);
+
+    // 不满足显示条件：若本功能接管过，则还原字母与 subLabel；否则完全不干预。
+    if (!shouldShow) {
+        if ([objc_getAssociatedObject(key, &WTSHComposedKey) boolValue]) {
+            WTSHRestoreMainLabel(label, name, WTSHHintColor(key, settings));
+            WTSHRestoreSubLabel(key);
+            objc_setAssociatedObject(key, &WTSHComposedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
     }
 
-    if (label.superview != key) [key addSubview:label];
+    NSString *text = WTShuangpinHintText(settings, name);
+    if (!text.length) {
+        if ([objc_getAssociatedObject(key, &WTSHComposedKey) boolValue]) {
+            WTSHRestoreMainLabel(label, name, WTSHHintColor(key, settings));
+            WTSHRestoreSubLabel(key);
+            objc_setAssociatedObject(key, &WTSHComposedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    // 每次都重新注入，不依赖判重：微信视图复用会把富文本重置成单行字母，而字体美化
+    // 模块也可能改写已注入的多行富文本；无条件重建保证字母行 + 提示行样式始终正确。
+    // 主字母字体/色从当前富文本首字符提取，故重复注入不会丢失主题字体设置。
+    NSAttributedString *current = WTSHCurrentText(label);
+
+    UIColor *tint = WTSHHintColor(key, settings);
+    UIFont *mainFont = WTSHMainFont(label, current);
+    UIColor *mainColor = WTSHMainColor(label, current, tint);
+    NSAttributedString *composed = WTSHComposeText(name, text, mainFont, mainColor, tint, settings);
+
+    ((void (*)(id, SEL, NSAttributedString *))objc_msgSend)(label, @selector(setAttributedText:), composed);
+    if ([label respondsToSelector:@selector(setTextAlignment:)])
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setTextAlignment:), NSTextAlignmentCenter);
+    if ([label respondsToSelector:@selector(setNumberOfLines:)])
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setNumberOfLines:), 0);
+    if ([label respondsToSelector:@selector(setLineBreakMode:)])
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setLineBreakMode:), NSLineBreakByWordWrapping);
+    if ([label respondsToSelector:@selector(setAdjustsFontSizeToFitWidth:)])
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(label, @selector(setAdjustsFontSizeToFitWidth:), NO);
+
+    // 让 label 覆盖整个键帽，两行富文本自然垂直居中（字母在上、提示在下）。
+    // 基于 key.bounds 计算，幂等；且本调用在 WTSizeLabel 之后执行，此处结果最终生效。
+    // 用 UIView* 点语法读写 frame，让编译器生成正确的结构体返回调用（objc_msgSend.stret）。
+    UIView *labelView = (UIView *)label;
+    CGRect kb = key.bounds;
+    if (!CGRectIsEmpty(kb)) {
+        CGRect frame = CGRectMake(CGRectGetMinX(kb), CGRectGetMinY(kb),
+                                  CGRectGetWidth(kb), CGRectGetHeight(kb));
+        if (!CGRectEqualToRect(labelView.frame, frame)) labelView.frame = frame;
+    }
+
+    WTSHHideSubLabel(key);
+    objc_setAssociatedObject(key, &WTSHComposedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
+    WTSHApply(key, settings);
 }
 
 void WTReassertShuangpinHint(UIView *key, NSDictionary *settings) {
-    if (![key isKindOfClass:UIView.class]) return;
-    if (![settings[WTShuangpinEnabled] boolValue]) return;
+    // 合并方案下无需“重新断言上移”：重新走一次注入即可，天然幂等。
+    WTSHApply(key, settings);
+}
 
-    // 关键保护：只有该键当前确实挂着双拼角标（=layoutSubviews 已判定要显示）时，
-    // 才恢复被视图复用重置的上移。初始化早期角标尚未创建，绝不触碰 transform，
-    // 从而避开 v5 那种「name 未就绪误清上移 → 开局重合」的回归。
-    UILabel *label = objc_getAssociatedObject(key, &WTSHLabelKey);
-    if (!label || label.superview != key) return;
+// 兼容旧签名：字号布局曾为 transform 上移做 suspend/restore；合并方案不再使用
+// transform，故返回 identity / 空操作，保证 WTKeyboard.m 无需改动即可安全运行。
+CGAffineTransform WTShuangpinSuspendLabelTransform(UIView *label) {
+    return CGAffineTransformIdentity;
+}
 
-    UIView *mainLabel = WTObject(key, NSSelectorFromString(@"label"));
-    WTSHRaiseMainLabel(key, mainLabel);
-
-    // 同步恢复上滑数字/符号提示的隐藏状态（复用时也可能被还原为可见）
-    UIView *subLabel = WTObject(key, NSSelectorFromString(@"subLabel"));
-    if ([subLabel isKindOfClass:UIView.class] && !subLabel.hidden) {
-        if (!objc_getAssociatedObject(key, &WTSHSubLabelHiddenKey))
-            objc_setAssociatedObject(key, &WTSHSubLabelHiddenKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        subLabel.hidden = YES;
-    }
+void WTShuangpinRestoreLabelTransform(UIView *label, CGAffineTransform transform) {
 }
