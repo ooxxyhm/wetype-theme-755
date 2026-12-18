@@ -15,3 +15,10 @@ FOUNDATION_EXPORT NSString *WTShuangpinHintText(NSDictionary *settings, NSString
 
 // 在 WBKeyView 的 layoutSubviews 中调用；内部自行读取设置、创建/移除角标
 FOUNDATION_EXPORT void WTApplyShuangpinHint(UIView *key, NSDictionary *settings);
+
+// 供原按键字号布局（WTSizeLabel）在读写 label.frame 前后调用：
+// 角标显示时主字母被 transform 上移，frame 语义会变成"变换后包围盒"，
+// 若被字号逻辑当作原始 frame 缓存会导致字母漂移回位。
+// 计算前 suspend 归位并返回原 transform，计算后 restore 还原。
+FOUNDATION_EXPORT CGAffineTransform WTShuangpinSuspendLabelTransform(UIView *label);
+FOUNDATION_EXPORT void WTShuangpinRestoreLabelTransform(UIView *label, CGAffineTransform transform);

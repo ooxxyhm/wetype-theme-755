@@ -263,7 +263,18 @@ static void WTStyleLabel(id label, NSDictionary *fontPrefs, NSNumber *pointSize,
     objc_setAssociatedObject(label, &WTLabelFontSettingsKey, changed ? options : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static void WTSizeLabelCore(UIView *label, UIView *key, NSNumber *pointSize, BOOL hint);
+
+// 双拼角标会把主字母用 transform 上移；transform 非 identity 时 label.frame
+// 是"变换后的包围盒"，若被字号逻辑当作原始 frame 缓存，字母会漂移回原位与角标重合。
+// 计算前后 suspend/restore 归位 transform，保证这里始终基于干净的 frame 工作。
 static void WTSizeLabel(UIView *label, UIView *key, NSNumber *pointSize, BOOL hint) {
+    CGAffineTransform raised = WTShuangpinSuspendLabelTransform(label);
+    WTSizeLabelCore(label, key, pointSize, hint);
+    WTShuangpinRestoreLabelTransform(label, raised);
+}
+
+static void WTSizeLabelCore(UIView *label, UIView *key, NSNumber *pointSize, BOOL hint) {
     if (![label isKindOfClass:UIView.class] || !label.superview) return;
     NSArray<NSValue *> *frames = objc_getAssociatedObject(label, &WTLabelSizeFrameKey);
     CGRect current = label.frame;
@@ -347,11 +358,14 @@ static void WTStyleKeyLabels(UIView *key) {
 static void WTSetTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetTitle(key, selector, title);
     WTStyleKeyLabels(key);
+    // 微信复用键盘视图时会通过 setTitle: 重排字母，需重新断言角标与上移状态
+    WTApplyShuangpinHint(key, WTCurrent);
 }
 
 static void WTSetUpTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetUpTitle(key, selector, title);
     WTStyleKeyLabels(key);
+    WTApplyShuangpinHint(key, WTCurrent);
 }
 
 static UIFont *WTCandidateFont(id view, SEL selector) {

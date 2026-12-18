@@ -9,6 +9,22 @@
 static char WTSHLabelKey;
 static char WTSHTextKey;
 static char WTSHSubLabelHiddenKey;
+static char WTSHRaisedKey;   // 标记主字母已被本功能 transform 上移
+
+CGAffineTransform WTShuangpinSuspendLabelTransform(UIView *label) {
+    // 只有被本功能上移过的 label 才归位；返回 identity 表示无需处理
+    BOOL raised = [objc_getAssociatedObject(label, &WTSHRaisedKey) boolValue];
+    if (!raised) return CGAffineTransformIdentity;
+    CGAffineTransform t = label.transform;
+    label.transform = CGAffineTransformIdentity;
+    return t;
+}
+
+void WTShuangpinRestoreLabelTransform(UIView *label, CGAffineTransform transform) {
+    if (CGAffineTransformIsIdentity(transform)) return;  // suspend 未归位，无需还原
+    label.transform = transform;
+    objc_setAssociatedObject(label, &WTSHRaisedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
 // 微信输入法面板类型（见 WTKeyAppearancePreview.m 的面板表）：
 // 1=拼音9键 2=数字9键 3=数字26键 4=英文26键 5=中文26键拼音 6=手写
@@ -166,9 +182,11 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
     if (!text.length) {
         if (label.superview) [label removeFromSuperview];
         objc_setAssociatedObject(key, &WTSHTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        // 无角标时把主字母恢复原位
-        if ([mainLabel isKindOfClass:UIView.class] && !CGAffineTransformIsIdentity(mainLabel.transform))
-            mainLabel.transform = CGAffineTransformIdentity;
+        // 无角标时把主字母恢复原位，并清除上移标记（避免字号布局误判）
+        if ([mainLabel isKindOfClass:UIView.class]) {
+            if (!CGAffineTransformIsIdentity(mainLabel.transform)) mainLabel.transform = CGAffineTransformIdentity;
+            objc_setAssociatedObject(mainLabel, &WTSHRaisedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         // 恢复原生上滑数字/符号提示（subLabel）到原状态
         NSNumber *wasHidden = objc_getAssociatedObject(key, &WTSHSubLabelHiddenKey);
         if (wasHidden && [subLabel isKindOfClass:UIView.class])
@@ -243,11 +261,13 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
     UIFont *font = [UIFont systemFontOfSize:lineSize weight:UIFontWeightSemibold];
     if (![label.font isEqual:font]) label.font = font;
 
-    // 主字母上移到键帽上半区，给下方角标腾空间（用 transform，不改原生 frame，避免与插件字号逻辑冲突）
+    // 主字母上移到键帽上半区，给下方角标腾空间（用 transform，不改原生 frame）。
+    // 打标记供字号布局在读写 frame 前后临时归位，避免 transform 污染 frame 导致字母漂移回位。
     if ([mainLabel isKindOfClass:UIView.class]) {
         CGFloat lift = h * 0.17;
         CGAffineTransform want = CGAffineTransformMakeTranslation(0, -lift);
         if (!CGAffineTransformEqualToTransform(mainLabel.transform, want)) mainLabel.transform = want;
+        objc_setAssociatedObject(mainLabel, &WTSHRaisedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
     // 隐藏原生上滑数字/符号提示（subLabel），避免与字母、角标重叠。
