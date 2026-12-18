@@ -9,15 +9,59 @@
 static char WTSHLabelKey;
 static char WTSHTextKey;
 static char WTSHSubLabelHiddenKey;
-static char WTSHRaisedKey;   // 标记主字母已被本功能 transform 上移
+static char WTSHRaisedKey;       // 标记主字母已被本功能 transform 上移
+static char WTSHWantTransformKey;// 存放本功能期望的上移 transform（NSValue）
+static char WTSHSuspendKey;      // suspend 期间临时允许归位，避免与 hook 打架
 
-// 主字母上移的统一实现：按当前 key 高度计算位移，打标记供字号布局 suspend/restore 使用。
+// ── 持久锁 ────────────────────────────────────────────────────────────────
+// 微信在键盘视图复用时会直接把字母 label 的 transform 重置为 identity，且该路径
+// 不触发按键 layoutSubviews / setTitle —— 这是"收起再唤醒后字母掉回原位与角标重合"
+// 的根因。仅靠补调用时机无法穷举重置点，故直接 hook 字母 label 所属类的 setTransform:：
+// 只要该 label 被本功能上移过（有 want 值），任何对 identity 的设置都被强制还原，
+// 让上移成为 label 自身不可被外部抹除的状态。suspend（字号布局临时归位）期间经
+// WTSHSuspendKey 放行。
+typedef void (*WTSetTransformIMP)(id, SEL, CGAffineTransform);
+// 每个 label 类各存一份原始 IMP（class -> NSValue(IMP)），避免多类共用一个导致调用错实现。
+static NSMutableDictionary<NSString *, NSValue *> *WTSHOrigByClass;
+
+static void WTSHPatchedSetTransform(id self, SEL _cmd, CGAffineTransform transform) {
+    if (![objc_getAssociatedObject(self, &WTSHSuspendKey) boolValue]) {
+        NSValue *want = objc_getAssociatedObject(self, &WTSHWantTransformKey);
+        if (want && CGAffineTransformIsIdentity(transform))
+            transform = want.CGAffineTransformValue;
+    }
+    NSString *key = NSStringFromClass(object_getClass(self));
+    WTSetTransformIMP original = (WTSetTransformIMP)[WTSHOrigByClass[key] pointerValue];
+    if (original) original(self, _cmd, transform);
+}
+
+static void WTSHEnsureTransformHook(UIView *label) {
+    if (![label isKindOfClass:UIView.class]) return;
+    if (!WTSHOrigByClass) WTSHOrigByClass = [NSMutableDictionary new];
+    Class cls = object_getClass(label);
+    NSString *key = NSStringFromClass(cls);
+    if (WTSHOrigByClass[key]) return;   // 该类已 hook
+    Method method = class_getInstanceMethod(cls, @selector(setTransform:));
+    if (!method) return;
+    // 先记录"替换前实际会调用的实现"（继承时即父类实现），再用 class_replaceMethod
+    // 仅在 cls 上装补丁。切勿用 class_addMethod + method_setImplementation 的组合：
+    // addMethod 成功后 setImplementation 返回的 old IMP 就是补丁自身，会造成递归。
+    IMP original = method_getImplementation(method);
+    class_replaceMethod(cls, @selector(setTransform:), (IMP)WTSHPatchedSetTransform,
+                        method_getTypeEncoding(method));
+    WTSHOrigByClass[key] = [NSValue valueWithPointer:original];
+}
+
+// 主字母上移的统一实现：按当前 key 高度计算位移，安装持久锁 hook 并记下 want 值。
 static void WTSHRaiseMainLabel(UIView *key, UIView *mainLabel) {
     if (![mainLabel isKindOfClass:UIView.class]) return;
     CGFloat h = CGRectGetHeight(key.bounds);
     if (h <= 0) return;
     CGFloat lift = h * 0.17;
     CGAffineTransform want = CGAffineTransformMakeTranslation(0, -lift);
+    WTSHEnsureTransformHook(mainLabel);
+    objc_setAssociatedObject(mainLabel, &WTSHWantTransformKey,
+                             [NSValue valueWithCGAffineTransform:want], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!CGAffineTransformEqualToTransform(mainLabel.transform, want)) mainLabel.transform = want;
     objc_setAssociatedObject(mainLabel, &WTSHRaisedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -27,7 +71,10 @@ CGAffineTransform WTShuangpinSuspendLabelTransform(UIView *label) {
     BOOL raised = [objc_getAssociatedObject(label, &WTSHRaisedKey) boolValue];
     if (!raised) return CGAffineTransformIdentity;
     CGAffineTransform t = label.transform;
+    // 临时放行：suspend 期间 hook 不拦截 identity，字号布局拿到干净的 frame
+    objc_setAssociatedObject(label, &WTSHSuspendKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     label.transform = CGAffineTransformIdentity;
+    objc_setAssociatedObject(label, &WTSHSuspendKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return t;
 }
 
@@ -196,6 +243,8 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
         // 恢复上移：仅在确实读到按键名时执行。name 尚未就绪（键盘初始化时序）时
         // 不干预 transform，避免把 layoutSubviews 刚设好的上移误清、导致字母掉回原位。
         if (name.length && [mainLabel isKindOfClass:UIView.class]) {
+            // 先清 want 再归位，否则 setTransform: hook 会把 identity 拦截回上移值。
+            objc_setAssociatedObject(mainLabel, &WTSHWantTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (!CGAffineTransformIsIdentity(mainLabel.transform)) mainLabel.transform = CGAffineTransformIdentity;
             objc_setAssociatedObject(mainLabel, &WTSHRaisedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
