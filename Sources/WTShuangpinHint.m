@@ -182,8 +182,9 @@ void WTApplyShuangpinHint(UIView *key, NSDictionary *settings) {
     if (!text.length) {
         if (label.superview) [label removeFromSuperview];
         objc_setAssociatedObject(key, &WTSHTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        // 无角标时把主字母恢复原位，并清除上移标记（避免字号布局误判）
-        if ([mainLabel isKindOfClass:UIView.class]) {
+        // 恢复上移：仅在确实读到按键名时执行。name 尚未就绪（键盘初始化时序）时
+        // 不干预 transform，避免把 layoutSubviews 刚设好的上移误清、导致字母掉回原位。
+        if (name.length && [mainLabel isKindOfClass:UIView.class]) {
             if (!CGAffineTransformIsIdentity(mainLabel.transform)) mainLabel.transform = CGAffineTransformIdentity;
             objc_setAssociatedObject(mainLabel, &WTSHRaisedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }

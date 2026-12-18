@@ -358,14 +358,11 @@ static void WTStyleKeyLabels(UIView *key) {
 static void WTSetTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetTitle(key, selector, title);
     WTStyleKeyLabels(key);
-    // 微信复用键盘视图时会通过 setTitle: 重排字母，需重新断言角标与上移状态
-    WTApplyShuangpinHint(key, WTCurrent);
 }
 
 static void WTSetUpTitle(id key, SEL selector, NSString *title) {
     WTOriginalSetUpTitle(key, selector, title);
     WTStyleKeyLabels(key);
-    WTApplyShuangpinHint(key, WTCurrent);
 }
 
 static UIFont *WTCandidateFont(id view, SEL selector) {
