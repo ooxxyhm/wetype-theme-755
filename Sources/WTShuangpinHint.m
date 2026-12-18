@@ -204,30 +204,27 @@ static UIColor *WTSHMainColor(id label, NSAttributedString *current, UIColor *fa
     return [color isKindOfClass:UIColor.class] ? color : fallback;
 }
 
-// 构造合并富文本：第一行主字母，第二行双拼提示（一行内主韵母+备选韵母）。
-// v11：单行连写（v10）塞不下长韵母（ong/iong、iang/uang 缩到 7pt 仍超 40pt 键帽宽）；
-// 三行分行（v9）又超过约 33pt 键帽高被裁。故采用"字母 18pt + 提示单行内联"：
-// 主韵母用设置字号，备选韵母用约 0.72 倍小字跟在后面（如 ong + 小字 iong）。
-// 这样 iang/uang 宽约 22+11=33pt < 40pt，总高约 20+11=31pt < 33pt，宽高都放得下，
-// 且字母只从 22pt 缩到 18pt，视觉上仍是主视觉。
+// 构造合并富文本：第一行主字母，其后每个韵母各占一行（三行方案）。
+// v12：按用户明确要求恢复三行方案 + 缩小字母。
+// 行宽/行高实测：键帽约 40pt 宽 × 33pt 高（3x 截图约 120×100px）。
+// 三行总高 = 字母 12 + 提示 9×2 = 30pt ≤ 33pt（natural 高约 32pt 也够）；每行一个韵母，
+// 最长 uang/iong 4 字符 × 8pt ≈ 18pt << 40pt，宽度绝不会裁切。
+// v11 单行内联方案在真机上长韵母（ong/iong、iang/uang）仍被宽度裁，故放弃。
 static NSAttributedString *WTSHComposeText(NSString *letter, NSString *text,
                                            UIFont *mainFont, UIColor *mainColor,
                                            UIColor *tint, NSDictionary *settings) {
     NSMutableAttributedString *composed = [NSMutableAttributedString new];
 
-    // 字母行：保留主题字体家族，字号压到 ≤18pt（22→18，仍是最大视觉元素）。
+    // 字母行：保留主题字体家族，字号压到 10pt 给两行提示腾高度。
     UIFont *base = [mainFont isKindOfClass:UIFont.class] ? mainFont : [UIFont systemFontOfSize:22];
-    CGFloat letterSize = base.pointSize;
-    if (letterSize > 18) letterSize = 18;
-    if (letterSize < 13) letterSize = 13;
-    UIFont *letterFont = [base fontWithSize:letterSize] ?: [UIFont systemFontOfSize:letterSize weight:UIFontWeightRegular];
+    UIFont *letterFont = [base fontWithSize:10] ?: [UIFont systemFontOfSize:10 weight:UIFontWeightRegular];
 
     NSMutableParagraphStyle *mainStyle = [NSMutableParagraphStyle new];
     mainStyle.alignment = NSTextAlignmentCenter;
     mainStyle.lineBreakMode = NSLineBreakByClipping;
     mainStyle.lineSpacing = 0;
-    mainStyle.minimumLineHeight = 20;
-    mainStyle.maximumLineHeight = 20;
+    mainStyle.minimumLineHeight = 12;
+    mainStyle.maximumLineHeight = 12;
     NSDictionary *mainAttrs = @{
         NSFontAttributeName: letterFont,
         NSForegroundColorAttributeName: mainColor ?: tint,
@@ -235,37 +232,28 @@ static NSAttributedString *WTSHComposeText(NSString *letter, NSString *text,
     };
     [composed appendAttributedString:[[NSAttributedString alloc] initWithString:letter attributes:mainAttrs]];
 
-    // 提示行字号跟随设置（7~11pt），行高 11pt；总高 20+11=31pt < 键帽 33pt。
+    // 提示行字号跟随设置，但限制在 6~8pt：三行高度约束下放到 >8pt 会超键帽高度被裁。
+    // 每行只有一个韵母（最长 4 字符），宽度充足，字号主要由高度决定。
     CGFloat size = [settings[WTShuangpinHintSize] doubleValue];
-    if (size < 7 || size > 11) size = 10;
+    if (size < 6 || size > 8) size = 8;
     UIFont *hintFont = [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
     NSMutableParagraphStyle *hintStyle = [NSMutableParagraphStyle new];
     hintStyle.alignment = NSTextAlignmentCenter;
     hintStyle.lineBreakMode = NSLineBreakByClipping;
     hintStyle.lineSpacing = 0;
-    hintStyle.minimumLineHeight = 11;
-    hintStyle.maximumLineHeight = 11;
+    hintStyle.minimumLineHeight = 9;
+    hintStyle.maximumLineHeight = 9;
     NSDictionary *hintAttrs = @{
         NSFontAttributeName: hintFont,
         NSForegroundColorAttributeName: tint,
         NSParagraphStyleAttributeName: hintStyle,
     };
+    // 按 "/" 分行：每个韵母独占一行（如 R → "uan" / "er"）。
     NSArray<NSString *> *parts = [text componentsSeparatedByString:@"/"];
-    // 备选韵母用更小字号，同一行内联，避免换行被裁。
-    // 主段较长（如 iang/uang）时进一步压小备选段，保证整行塞进约 40pt 键帽宽。
-    NSUInteger mainLen = parts.count ? parts[0].length : 0;
-    CGFloat altScale = mainLen >= 4 ? 0.58 : 0.72;
-    CGFloat altSize = MAX(5.5, size * altScale);
-    UIFont *altFont = [UIFont systemFontOfSize:altSize weight:UIFontWeightSemibold];
-    NSMutableDictionary *altAttrs = [hintAttrs mutableCopy];
-    altAttrs[NSFontAttributeName] = altFont;
-
-    [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:hintAttrs]];
-    for (NSUInteger i = 0; i < parts.count; i++) {
-        NSString *part = parts[i];
+    for (NSString *part in parts) {
         if (!part.length) continue;
-        if (i > 0) [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"/" attributes:altAttrs]];
-        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:part attributes:(i > 0 ? altAttrs : hintAttrs)]];
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:hintAttrs]];
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:part attributes:hintAttrs]];
     }
     return composed;
 }
@@ -363,9 +351,9 @@ static void WTSHApply(UIView *key, NSDictionary *settings) {
     ((void (*)(id, SEL, NSAttributedString *))objc_msgSend)(label, @selector(setAttributedText:), composed);
     if ([label respondsToSelector:@selector(setTextAlignment:)])
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setTextAlignment:), NSTextAlignmentCenter);
-    // 固定 2 行（字母 + 一行内联提示），提示含备选韵母时靠小字号同段显示，绝不换行。
+    // 三行方案：字母 + 最多两个韵母各占一行。numberOfLines 必须 ≥3 否则第三行不显示。
     if ([label respondsToSelector:@selector(setNumberOfLines:)])
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setNumberOfLines:), 2);
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setNumberOfLines:), 3);
     if ([label respondsToSelector:@selector(setLineBreakMode:)])
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setLineBreakMode:), NSLineBreakByClipping);
     if ([label respondsToSelector:@selector(setAdjustsFontSizeToFitWidth:)])
