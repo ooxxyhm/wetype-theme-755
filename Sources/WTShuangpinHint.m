@@ -205,26 +205,25 @@ static UIColor *WTSHMainColor(id label, NSAttributedString *current, UIColor *fa
 }
 
 // 构造合并富文本：第一行主字母，其后每个韵母各占一行（三行方案）。
-// v12：按用户明确要求恢复三行方案 + 缩小字母。
-// 行宽/行高实测：键帽约 40pt 宽 × 33pt 高（3x 截图约 120×100px）。
-// 三行总高 = 字母 12 + 提示 9×2 = 30pt ≤ 33pt（natural 高约 32pt 也够）；每行一个韵母，
-// 最长 uang/iong 4 字符 × 8pt ≈ 18pt << 40pt，宽度绝不会裁切。
-// v11 单行内联方案在真机上长韵母（ong/iong、iang/uang）仍被宽度裁，故放弃。
+// v13：利用 v12 实测被低估的键帽高度——键帽实际约 44pt 高 × 40pt 宽
+// （3x 截图白色键帽段 y=1743~1874 共 132px，之前按单点采样误测成 33pt）。
+// 于是放大字号：字母 16pt/行高 18 + 提示两行各 11pt/行高 12 = 42pt ≤ 44pt，
+// 充分利用上下边距；每行一个韵母，最长 uang/iong 4 字符 × 11pt ≈ 25pt << 40pt 宽。
 static NSAttributedString *WTSHComposeText(NSString *letter, NSString *text,
                                            UIFont *mainFont, UIColor *mainColor,
                                            UIColor *tint, NSDictionary *settings) {
     NSMutableAttributedString *composed = [NSMutableAttributedString new];
 
-    // 字母行：保留主题字体家族，字号压到 10pt 给两行提示腾高度。
+    // 字母行：保留主题字体家族，字号放到 16pt（三行预算 44pt 允许）。
     UIFont *base = [mainFont isKindOfClass:UIFont.class] ? mainFont : [UIFont systemFontOfSize:22];
-    UIFont *letterFont = [base fontWithSize:10] ?: [UIFont systemFontOfSize:10 weight:UIFontWeightRegular];
+    UIFont *letterFont = [base fontWithSize:16] ?: [UIFont systemFontOfSize:16 weight:UIFontWeightRegular];
 
     NSMutableParagraphStyle *mainStyle = [NSMutableParagraphStyle new];
     mainStyle.alignment = NSTextAlignmentCenter;
     mainStyle.lineBreakMode = NSLineBreakByClipping;
     mainStyle.lineSpacing = 0;
-    mainStyle.minimumLineHeight = 12;
-    mainStyle.maximumLineHeight = 12;
+    mainStyle.minimumLineHeight = 18;
+    mainStyle.maximumLineHeight = 18;
     NSDictionary *mainAttrs = @{
         NSFontAttributeName: letterFont,
         NSForegroundColorAttributeName: mainColor ?: tint,
@@ -232,17 +231,17 @@ static NSAttributedString *WTSHComposeText(NSString *letter, NSString *text,
     };
     [composed appendAttributedString:[[NSAttributedString alloc] initWithString:letter attributes:mainAttrs]];
 
-    // 提示行字号跟随设置，但限制在 6~8pt：三行高度约束下放到 >8pt 会超键帽高度被裁。
-    // 每行只有一个韵母（最长 4 字符），宽度充足，字号主要由高度决定。
+    // 提示行字号跟随设置，限制在 9~11pt：三行总高 18+12×2=42pt ≤ 44pt。
+    // 每行只有一个韵母（最长 4 字符），宽度充足。
     CGFloat size = [settings[WTShuangpinHintSize] doubleValue];
-    if (size < 6 || size > 8) size = 8;
+    if (size < 9 || size > 11) size = 11;
     UIFont *hintFont = [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
     NSMutableParagraphStyle *hintStyle = [NSMutableParagraphStyle new];
     hintStyle.alignment = NSTextAlignmentCenter;
     hintStyle.lineBreakMode = NSLineBreakByClipping;
     hintStyle.lineSpacing = 0;
-    hintStyle.minimumLineHeight = 9;
-    hintStyle.maximumLineHeight = 9;
+    hintStyle.minimumLineHeight = 12;
+    hintStyle.maximumLineHeight = 12;
     NSDictionary *hintAttrs = @{
         NSFontAttributeName: hintFont,
         NSForegroundColorAttributeName: tint,
