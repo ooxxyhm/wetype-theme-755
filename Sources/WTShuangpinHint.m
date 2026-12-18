@@ -204,65 +204,79 @@ static UIColor *WTSHMainColor(id label, NSAttributedString *current, UIColor *fa
     return [color isKindOfClass:UIColor.class] ? color : fallback;
 }
 
-// 构造合并富文本：字母行 + 固定高度的「提示区」（v14 按行对齐）。
-// 关键：字母行固定在顶部（行高 18），提示区固定占 24pt（= 两行提示 × 12）。
-//   - 双韵母键（R → uan/er）：主、备韵母各占 12pt，填满提示区；
-//   - 单韵母键（Q → iu）：仅一行提示，行高设为 24pt，文字在该行高内垂直居中，
-//     正好落在「两行提示」的中间，既不贴顶、也不会在下方空出一大块。
-// 两种情况总高都是 18+24=42pt；label 覆盖等高的键帽并垂直居中后，
-// 字母行与字母行对齐、提示区与提示区对齐。
+// 构造合并富文本：字母行 + 提示区，跨键按行对齐（v15 修正单行提示贴底）。
 //
-// 行高预算：键帽约 44pt 高 × 40pt 宽；最长韵母 uang/iong 4 字符 × 11pt ≈ 25pt << 40pt，不会被裁。
-// 每行行高由「该行末尾换行符」的段落样式决定，故换行符用对应行的 attrs 追加。
+// 背景：v14 让单韵母键的提示独占一个 24pt 行高，期望文字在该行内垂直居中，
+// 但 UILabel/CoreText 不会把文字在「行高 > 字体自然行高」的行内居中——多余行高
+// 被算在文字下方，于是提示贴到底边。改用「对称不可见占位行」精确定位：
+//
+//   - 双韵母键（R → uan/er）：字母(18) + 主韵母(12) + 备韵母(12)，共 42pt，
+//     两行提示中心分别在 y=24、y=36，中间位置 y=30。
+//   - 单韵母键（Q → iu）：字母(18) + 占位(6) + 提示(12) + 占位(6)，共 42pt，
+//     提示行中心 = 18+6+6 = y=30，正好对齐双韵母键两行提示的正中间。
+//
+// 占位行用「零宽空格 U+200B」+ 6pt 行高，不显示任何字符、只占高度；提示行 12pt
+// 接近 11pt 字体的自然行高，文字不会贴底。三者总高均为 42pt，label 等高垂直居中
+// 后，字母行对字母行、提示对提示，完全对齐。
 static NSAttributedString *WTSHComposeText(NSString *letter, NSString *text,
                                            UIFont *mainFont, UIColor *mainColor,
                                            UIColor *tint) {
     NSMutableAttributedString *composed = [NSMutableAttributedString new];
 
+    // 通用段落样式工厂：水平居中、裁行、固定行高。
+    NSMutableParagraphStyle * (^style)(CGFloat) = ^NSMutableParagraphStyle *(CGFloat lh) {
+        NSMutableParagraphStyle *s = [NSMutableParagraphStyle new];
+        s.alignment = NSTextAlignmentCenter;
+        s.lineBreakMode = NSLineBreakByClipping;
+        s.lineSpacing = 0;
+        s.minimumLineHeight = lh;
+        s.maximumLineHeight = lh;
+        return s;
+    };
+
     // 字母行：保留主题字体家族，字号 16pt，行高 18。
     UIFont *base = [mainFont isKindOfClass:UIFont.class] ? mainFont : [UIFont systemFontOfSize:22];
     UIFont *letterFont = [base fontWithSize:16] ?: [UIFont systemFontOfSize:16 weight:UIFontWeightRegular];
-    NSMutableParagraphStyle *mainStyle = [NSMutableParagraphStyle new];
-    mainStyle.alignment = NSTextAlignmentCenter;
-    mainStyle.lineBreakMode = NSLineBreakByClipping;
-    mainStyle.lineSpacing = 0;
-    mainStyle.minimumLineHeight = 18;
-    mainStyle.maximumLineHeight = 18;
     NSDictionary *mainAttrs = @{
         NSFontAttributeName: letterFont,
         NSForegroundColorAttributeName: mainColor ?: tint,
-        NSParagraphStyleAttributeName: mainStyle,
+        NSParagraphStyleAttributeName: style(18),
     };
-    [composed appendAttributedString:[[NSAttributedString alloc] initWithString:letter attributes:mainAttrs]];
+    // 提示行：固定 11pt、行高 12；占位行：零宽空格、行高 6。
+    UIFont *hintFont = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+    NSDictionary *hintAttrs = @{
+        NSFontAttributeName: hintFont,
+        NSForegroundColorAttributeName: tint,
+        NSParagraphStyleAttributeName: style(12),
+    };
+    NSDictionary *gapAttrs = @{
+        NSFontAttributeName: hintFont,
+        NSForegroundColorAttributeName: tint,
+        NSParagraphStyleAttributeName: style(6),
+    };
+    NSString *gap = @"\u200B"; // 零宽空格：不显示，只占行高
 
-    // 提示区：单韵母 1 行占满 24pt（文字居中于行高），双韵母 2 行各 12pt。
-    // 提示字号固定 11pt（字号设置项已移除，见 WTSettings）。
     NSArray<NSString *> *parts = [text componentsSeparatedByString:@"/"];
     NSString *primary = parts.count > 0 ? parts[0] : @"";
     NSString *alternate = parts.count > 1 ? parts[1] : @"";
     BOOL dual = alternate.length > 0;
-    CGFloat hintLineHeight = dual ? 12 : 24;
 
-    UIFont *hintFont = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
-    NSMutableParagraphStyle *hintStyle = [NSMutableParagraphStyle new];
-    hintStyle.alignment = NSTextAlignmentCenter;
-    hintStyle.lineBreakMode = NSLineBreakByClipping;
-    hintStyle.lineSpacing = 0;
-    hintStyle.minimumLineHeight = hintLineHeight;
-    hintStyle.maximumLineHeight = hintLineHeight;
-    NSDictionary *hintAttrs = @{
-        NSFontAttributeName: hintFont,
-        NSForegroundColorAttributeName: tint,
-        NSParagraphStyleAttributeName: hintStyle,
-    };
-
-    // 字母末尾换行用 mainAttrs（字母行行高 18）。
+    // 字母行 + 换行（换行归属字母段落，行高 18）。
+    [composed appendAttributedString:[[NSAttributedString alloc] initWithString:letter attributes:mainAttrs]];
     [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:mainAttrs]];
-    [composed appendAttributedString:[[NSAttributedString alloc] initWithString:primary attributes:hintAttrs]];
+
     if (dual) {
-        // 主韵母末尾换行 + 备选韵母都用 hintAttrs（每行行高 12）。
+        // 双韵母：主韵母(12) + 换行 + 备韵母(12)，总高 18+12+12=42。
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:primary attributes:hintAttrs]];
         [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:hintAttrs]];
         [composed appendAttributedString:[[NSAttributedString alloc] initWithString:alternate attributes:hintAttrs]];
+    } else {
+        // 单韵母：占位(6) + 提示(12) + 占位(6)，总高 18+6+12+6=42，提示中心 y=30。
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:gap attributes:gapAttrs]];
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:gapAttrs]];
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:primary attributes:hintAttrs]];
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:hintAttrs]];
+        [composed appendAttributedString:[[NSAttributedString alloc] initWithString:gap attributes:gapAttrs]];
     }
     return composed;
 }
@@ -360,9 +374,10 @@ static void WTSHApply(UIView *key, NSDictionary *settings) {
     ((void (*)(id, SEL, NSAttributedString *))objc_msgSend)(label, @selector(setAttributedText:), composed);
     if ([label respondsToSelector:@selector(setTextAlignment:)])
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setTextAlignment:), NSTextAlignmentCenter);
-    // 三行方案：字母 + 最多两个韵母各占一行。numberOfLines 必须 ≥3 否则第三行不显示。
+    // 单韵母键为 4 行（字母 + 占位 + 提示 + 占位），双韵母键为 3 行；
+    // numberOfLines 取 4 保证单韵母键的下方占位行不被裁，从而提示位置精确对齐。
     if ([label respondsToSelector:@selector(setNumberOfLines:)])
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setNumberOfLines:), 3);
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setNumberOfLines:), 4);
     if ([label respondsToSelector:@selector(setLineBreakMode:)])
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(label, @selector(setLineBreakMode:), NSLineBreakByClipping);
     if ([label respondsToSelector:@selector(setAdjustsFontSizeToFitWidth:)])
