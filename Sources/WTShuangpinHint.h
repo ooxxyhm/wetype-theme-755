@@ -4,7 +4,6 @@
 FOUNDATION_EXPORT NSString *const WTShuangpinEnabled;    // 是否启用角标
 FOUNDATION_EXPORT NSString *const WTShuangpinScheme;     // 方案标识，目前支持 xiaohe
 FOUNDATION_EXPORT NSString *const WTShuangpinFullLabel;   // 完整模式：连单声母也写出
-FOUNDATION_EXPORT NSString *const WTShuangpinHintSize;    // 角标字号 pt
 
 // 小鹤双拼 26 键映射：@{字母: @{@"s":声母, @"y":韵母}}
 FOUNDATION_EXPORT NSDictionary<NSString *, NSDictionary *> *WTShuangpinXiaoheMap(void);

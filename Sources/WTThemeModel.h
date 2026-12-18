@@ -27,7 +27,6 @@ FOUNDATION_EXPORT NSString *const WTLiveApply;
 FOUNDATION_EXPORT NSString *const WTShuangpinEnabled;
 FOUNDATION_EXPORT NSString *const WTShuangpinScheme;
 FOUNDATION_EXPORT NSString *const WTShuangpinFullLabel;
-FOUNDATION_EXPORT NSString *const WTShuangpinHintSize;
 FOUNDATION_EXPORT NSDictionary *WTDefaults(void);
 FOUNDATION_EXPORT NSDictionary *WTValidatedSettings(NSDictionary *saved);
 FOUNDATION_EXPORT BOOL WTValidCaption(id text);

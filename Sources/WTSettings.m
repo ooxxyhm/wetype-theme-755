@@ -308,14 +308,14 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
     return self;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 1; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 3 : 1;
+    return 3;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"键位提示" : @"说明";
+    return @"键位提示";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -355,10 +355,6 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         [toggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else {
-        cell.textLabel.text = @"角标字号";
-        NSNumber *size = self.values[WTShuangpinHintSize] ?: @11;
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ pt", size];
     }
     return cell;
 }
@@ -385,18 +381,6 @@ typedef NS_ENUM(NSInteger, WTSettingsSection) {
         [self presentViewController:sheet animated:YES completion:nil];
     } else if (path.section == 0 && path.row == 2) {
         // 由开关控件处理
-    } else if (path.section == 1) {
-        // 字号：用系统告警的简易步进
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"角标字号"
-            message:@"建议 10–12 pt，多个韵母会自动分行。" preferredStyle:UIAlertControllerStyleAlert];
-        for (NSNumber *size in @[@8, @9, @10, @11, @12, @13, @14]) {
-            [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ pt", size]
-                style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-                    [self writeKey:WTShuangpinHintSize value:size];
-                }]];
-        }
-        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
     }
 }
 
